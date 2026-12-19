@@ -21,7 +21,7 @@ A modern, neon-styled Gantt chart planner with MS Project–style basics: auto s
 
 ### Table & planning UI
 - Task table + synchronized Gantt chart with a resizable splitter
-- **Multi-row selection**: `Ctrl`/`Cmd`+click toggles rows and `Shift`+click selects a contiguous range (table and chart stay in sync); **Indent**, **Outdent** and **Bar Color** apply to all selected rows
+- **Multi-row selection**: `Ctrl`/`Cmd`+click toggles rows, `Shift`+click or `Shift + ↑/↓` selects a contiguous range, and `↑`/`↓` moves the selection between rows; clicking outside the rows clears the selection (table and chart stay in sync); **Indent**, **Outdent** and **Bar Color** apply to all selected rows
 - **Reorder rows**: drag the grip handle in the ID column (moves the task with its subtasks; undoable)
 - **Reorder columns**: drag any column header left/right
 - **Resize columns**: drag the right edge of any column header; **double-click the right edge to auto-fit the column** to its optimal width; widths persist with the project
@@ -45,13 +45,13 @@ A modern, neon-styled Gantt chart planner with MS Project–style basics: auto s
 - Undo / redo, toasts, keyboard shortcuts
 
 ### Projects, templates, localization & history
-- On launch: **create a new blank project**, **create from template**, **try the sample project**, **load a JSON file**, or **reopen a recent project**
+- On launch: the **last open project is reopened automatically**; otherwise the welcome screen offers **create a new blank project**, **create from template**, **try the sample project**, **load a JSON file**, or **reopen a recent project**
 - **Templates**: built-in Product Launch, Home Renovation, Event Planning and Marketing Campaign templates, plus save the current project as a custom template in Project Settings (custom templates reuse its structure at a new start date)
 - **Localization settings** (Project Settings): date format (locale / ISO / US / EU), week start day, working hours per day (hourly timeline ticks) and default duration display unit; new projects inherit the saved defaults
 - **Version history**: automatic project snapshots stored in the browser, listed in Project Settings with one-click restore
 - Every project auto-saves in browser `localStorage` and appears on the Projects home screen
 - **Save JSON** (download icon) downloads `<project>.jgantt.json`; **Load JSON** (upload icon) imports it
-- **Projects** (folder icon) returns to the welcome screen
+- **Projects** (folder icon) returns to the welcome screen; going home means a reload shows the welcome screen (no project open)
 
 ## Keyboard shortcuts
 
@@ -59,6 +59,8 @@ A modern, neon-styled Gantt chart planner with MS Project–style basics: auto s
 | --- | --- |
 | Add task below selected | `Insert` |
 | Indent / Outdent | `Alt + →` / `Alt + ←` |
+| Select row up / down | `↑` / `↓` |
+| Extend selection up / down | `Shift + ↑` / `Shift + ↓` |
 | Move task up / down | `Alt + ↑` / `Alt + ↓` |
 | Rename selected task | `F2` |
 | Delete selected task(s) | `Delete` / `Backspace` |

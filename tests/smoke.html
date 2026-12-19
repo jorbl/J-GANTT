@@ -242,6 +242,30 @@
     await sleep(40);
     check('undo restores multi-row bar colors', !(chartRowById(multiId2) && chartRowById(multiId2).querySelector('.bar.col-violet')) && !(chartRowById(multiId3) && chartRowById(multiId3).querySelector('.bar.col-violet')));
 
+    // ---------- keyboard row navigation and range selection ----------
+    const keyDown = opts => d.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...(opts || {}) }));
+    rowDown(2);
+    await sleep(10);
+    const navId2 = rows()[2].dataset.id, navId3 = rows()[3].dataset.id;
+    keyDown({ key: 'ArrowDown' });
+    await sleep(20);
+    check('↓ moves selection to the next row without reordering', selectedRows().length === 1 && rows()[3].classList.contains('selected') && rows()[2].dataset.id === navId2 && rows()[3].dataset.id === navId3, selectedRows().length + ' | ' + rows()[2].dataset.id + ',' + rows()[3].dataset.id);
+    keyDown({ key: 'ArrowUp' });
+    await sleep(20);
+    check('↑ moves selection to the previous row without reordering', selectedRows().length === 1 && rows()[2].classList.contains('selected') && rows()[2].dataset.id === navId2 && rows()[3].dataset.id === navId3, selectedRows().length + ' | ' + rows()[2].dataset.id + ',' + rows()[3].dataset.id);
+    keyDown({ key: 'ArrowDown', shiftKey: true });
+    await sleep(20);
+    check('Shift+↓ extends row selection down', selectedRows().length === 2 && rows()[2].classList.contains('selected') && rows()[3].classList.contains('selected'), selectedRows().length);
+    keyDown({ key: 'ArrowDown', shiftKey: true });
+    await sleep(20);
+    check('Shift+↓ extends row selection further', selectedRows().length === 3 && [2, 3, 4].every(i => rows()[i].classList.contains('selected')), selectedRows().length);
+    keyDown({ key: 'ArrowUp', shiftKey: true });
+    await sleep(20);
+    check('Shift+↑ shrinks row selection back up', selectedRows().length === 2 && [2, 3].every(i => rows()[i].classList.contains('selected')), selectedRows().length);
+    d.body.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5 }));
+    await sleep(20);
+    check('clicking outside the rows clears the selection', selectedRows().length === 0 && qa('.chart-row.selected').length === 0, selectedRows().length);
+
     // ---------- predecessor edit with lag ----------
     let p = fieldOf(7, 'preds');
     p.value = '7FS+1';

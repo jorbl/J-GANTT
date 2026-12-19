@@ -210,6 +210,7 @@
 
   const STORAGE = {
     index: 'jgantt.v1.index',
+    lastProject: 'jgantt.v1.lastProject',
     project: id => 'jgantt.v1.project.' + id,
     history: id => 'jgantt.v1.history.' + id,
     templates: 'jgantt.v1.templates',
@@ -1063,6 +1064,7 @@
     catch (err) { toast((err && err.message) || 'Invalid project', 'err'); return; }
 
     project = p;
+    store.set(STORAGE.lastProject, p.id);
     refreshCalendar();
     selectOnly(null);
     undoStack = [];
@@ -1126,6 +1128,7 @@
   function goHome() {
     if (!project) return;
     saveProjectNow();
+    store.del(STORAGE.lastProject);
     project = null;
     derived = null;
     refreshCalendar();
@@ -1199,6 +1202,22 @@
     toast('Project saved as JSON file', 'ok');
   }
 
+  function restoreLastProject() {
+    const id = store.get(STORAGE.lastProject);
+    if (!id) return false;
+    const raw = store.get(STORAGE.project(id));
+    if (!raw) { store.del(STORAGE.lastProject); return false; }
+    try {
+      const p = normalizeProject(JSON.parse(raw));
+      openProject(p);
+      return true;
+    } catch (err) {
+      console.error('Could not restore last project', err);
+      store.del(STORAGE.lastProject);
+      return false;
+    }
+  }
+
   function loadProjectById(id) {
     const raw = store.get(STORAGE.project(id));
     if (!raw) {
@@ -1221,6 +1240,7 @@
     const label = entry ? entry.name : 'this project';
     if (!window.confirm(`Delete “${label}” from this browser? This cannot be undone. (Exported JSON files are not affected.)`)) return;
     store.del(STORAGE.project(id));
+    if (store.get(STORAGE.lastProject) === id) store.del(STORAGE.lastProject);
     store.set(STORAGE.index, JSON.stringify(idx.filter(e => e.id !== id)));
     renderWelcome();
     toast('Project removed from browser storage', 'info');
@@ -1375,6 +1395,46 @@
     chartBody.querySelectorAll('.chart-row').forEach(el => el.classList.toggle('selected', selectedIds.has(el.dataset.id)));
     updateToolbarState();
   }
+  function moveSelectionByKeyboard(dir) {
+    if (!project) return;
+    const vis = visibleTasks().map(t => t.id);
+    if (!vis.length) return;
+    let idx = selectedId ? vis.indexOf(selectedId) : -1;
+    if (idx < 0) {
+      idx = dir > 0 ? 0 : vis.length - 1;
+    } else {
+      idx += dir;
+      if (idx < 0 || idx >= vis.length) return;
+    }
+    const id = vis[idx];
+    selectOnly(id);
+    applySelectionUI();
+    scrollToTask(id);
+  }
+
+  function extendSelectionByKeyboard(dir) {
+    if (!project) return;
+    const vis = visibleTasks().map(t => t.id);
+    if (!vis.length) return;
+    let focus = selectedId && vis.includes(selectedId) ? selectedId : null;
+    let anchor = selectionAnchorId && vis.includes(selectionAnchorId) ? selectionAnchorId : null;
+    if (!focus && !anchor) {
+      const id = dir > 0 ? vis[0] : vis[vis.length - 1];
+      selectOnly(id);
+      applySelectionUI();
+      scrollToTask(id);
+      return;
+    }
+    if (!focus) focus = anchor;
+    if (!anchor) { anchor = focus; selectionAnchorId = focus; }
+    const idx = vis.indexOf(focus);
+    if (idx < 0) return;
+    const next = idx + dir;
+    if (next < 0 || next >= vis.length) return;
+    setSelected(vis[next], { range: true });
+    scrollToTask(vis[next]);
+  }
+
   function setSelected(id, opts) {
     if (!project) return;
     const o = opts || {};
@@ -3401,7 +3461,8 @@
               <h4>Tasks & structure</h4>
               <ul class="help-list">
                 <li><b>Add task</b> — <kbd>Insert</kbd> (below) or right-click → <b>Add Task Above</b> / <b>Add Task Below</b></li>
-                <li><b>Multi-select</b> — <kbd>Ctrl</kbd>+click toggles rows, <kbd>Shift</kbd>+click selects a range; Indent/Outdent and Bar Color apply to all selected rows</li>
+                <li><b>Multi-select</b> — <kbd>Ctrl</kbd>+click toggles rows, <kbd>Shift</kbd>+click selects a range, or use <kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>Shift</kbd>+<kbd>↓</kbd>; click outside the rows to clear the selection; Indent/Outdent and Bar Color apply to all selected rows</li>
+                <li><b>Select up / down</b> — <kbd>↑</kbd> / <kbd>↓</kbd> moves the selection between rows</li>
                 <li><b>Indent / Outdent</b> — <kbd>Alt</kbd>+<kbd>→</kbd> / <kbd>Alt</kbd>+<kbd>←</kbd></li>
                 <li><b>Move up / down</b> — <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd></li>
                 <li><b>Rename</b> — <kbd>F2</kbd></li>
@@ -6347,6 +6408,12 @@
       if (menuCtx && !contextMenu.contains(ev.target)) closeContextMenu();
       const inTable = !!(ev.target && ev.target.closest && ev.target.closest('#tableRows'));
       if (!inTable) pendingFocus = null;
+      const tgt = ev.target;
+      const keep = !!(tgt && tgt.closest && tgt.closest('.trow, .chart-row, #contextMenu, #modalRoot, #toastsRoot, button, input, select, textarea, a, label, .th, .splitter'));
+      if (project && !keep && selectedIds.size) {
+        selectOnly(null);
+        applySelectionUI();
+      }
     }, true);
     contextMenu.addEventListener('contextmenu', ev => ev.preventDefault());
 
@@ -6429,6 +6496,19 @@
         openHelp();
         return;
       }
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        const dir = key === 'ArrowUp' ? -1 : 1;
+        if (ev.shiftKey && !ev.altKey && !mod) {
+          ev.preventDefault();
+          extendSelectionByKeyboard(dir);
+          return;
+        }
+        if (!ev.shiftKey && !ev.altKey && !mod) {
+          ev.preventDefault();
+          moveSelectionByKeyboard(dir);
+          return;
+        }
+      }
       if (ev.altKey && selectedId) {
         if (key === 'ArrowRight') { ev.preventDefault(); indentTasks(selectedTaskIds()); }
         else if (key === 'ArrowLeft') { ev.preventDefault(); outdentTasks(selectedTaskIds()); }
@@ -6470,7 +6550,7 @@
 
     bindEvents();
     renderWelcome();
-    showWelcome();
+    if (!restoreLastProject()) showWelcome();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
