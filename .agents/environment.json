@@ -1,0 +1,9 @@
+{
+  "install": "command -v node >/dev/null && command -v python3 >/dev/null && node tests/scheduler.test.js",
+  "terminals": [
+    {
+      "name": "J-GANTT Dev Server",
+      "command": "python3 -m http.server 4173 --bind 127.0.0.1"
+    }
+  ]
+}
