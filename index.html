@@ -24,39 +24,39 @@
       </div>
 
       <div class="top-actions">
-        <button class="icon-btn" id="btnUndo" title="Undo (Ctrl+Z)"><span class="ico" data-icon="undo"></span></button>
-        <button class="icon-btn" id="btnRedo" title="Redo (Ctrl+Y)"><span class="ico" data-icon="redo"></span></button>
+        <button class="icon-btn" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo"><span class="ico" data-icon="undo"></span></button>
+        <button class="icon-btn" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo"><span class="ico" data-icon="redo"></span></button>
         <span class="tb-sep"></span>
-        <button class="icon-btn" id="btnSaveJson" title="Save project as JSON (Ctrl+S)"><span class="ico" data-icon="download"></span></button>
-        <button class="icon-btn" id="btnLoadJson" title="Load project from JSON"><span class="ico" data-icon="upload"></span></button>
-        <button class="icon-btn" id="btnExport" title="Export Gantt as JPG or PDF"><span class="ico" data-icon="image"></span></button>
-        <button class="icon-btn" id="btnData" title="CSV / TSV import-export and copy-paste"><span class="ico" data-icon="table"></span></button>
-        <button class="icon-btn" id="btnSettings" title="Project settings — calendar, baseline, localization, history, templates"><span class="ico" data-icon="settings"></span></button>
-        <button class="icon-btn" id="btnHome" title="Projects home — create, reopen or import"><span class="ico" data-icon="folder"></span></button>
+        <button class="icon-btn" id="btnSaveJson" title="Save project as JSON (Ctrl+S)" aria-label="Save project as JSON"><span class="ico" data-icon="download"></span></button>
+        <button class="icon-btn" id="btnLoadJson" title="Load project from JSON" aria-label="Load project from JSON"><span class="ico" data-icon="upload"></span></button>
+        <button class="icon-btn" id="btnExport" title="Export Gantt as JPG, PDF or SVG" aria-label="Export Gantt"><span class="ico" data-icon="image"></span></button>
+        <button class="icon-btn" id="btnData" title="CSV / TSV import-export and copy-paste" aria-label="CSV / TSV data"><span class="ico" data-icon="table"></span></button>
+        <button class="icon-btn" id="btnSettings" title="Project settings — calendar, baseline, localization, history, templates" aria-label="Project settings"><span class="ico" data-icon="settings"></span></button>
+        <button class="icon-btn" id="btnHome" title="Projects home — create, reopen or import" aria-label="Projects home"><span class="ico" data-icon="folder"></span></button>
         <span class="tb-sep"></span>
-        <button class="icon-btn" id="btnUiOut" title="Interface zoom out"><span class="ico" data-icon="uiOut"></span></button>
-        <button class="icon-btn" id="btnUiIn" title="Interface zoom in"><span class="ico" data-icon="uiIn"></span></button>
+        <button class="icon-btn" id="btnUiOut" title="Interface zoom out" aria-label="Interface zoom out"><span class="ico" data-icon="uiOut"></span></button>
+        <button class="icon-btn" id="btnUiIn" title="Interface zoom in" aria-label="Interface zoom in"><span class="ico" data-icon="uiIn"></span></button>
         <span class="tb-sep"></span>
-        <button class="icon-btn theme-toggle" id="btnTheme" title="Toggle light / dark mode"></button>
-        <button class="icon-btn" id="btnHelp" title="Help & shortcuts (?)"><span class="ico" data-icon="help"></span></button>
+        <button class="icon-btn theme-toggle" id="btnTheme" title="Toggle light / dark mode" aria-label="Toggle light or dark mode"></button>
+        <button class="icon-btn" id="btnHelp" title="Help & shortcuts (?)" aria-label="Help and shortcuts"><span class="ico" data-icon="help"></span></button>
       </div>
     </header>
 
     <!-- ================= TOOLBAR ================= -->
     <div class="toolbar">
-      <button class="icon-btn" id="btnAddTask" title="Add a task below the selected task (Insert)"><span class="ico" data-icon="plus"></span></button>
+      <button class="icon-btn" id="btnAddTask" title="Add a task below the selected task (Insert)" aria-label="Add task"><span class="ico" data-icon="plus"></span></button>
       <span class="tb-sep"></span>
-      <button class="icon-btn" id="btnIndent" title="Indent — make subtask (Alt+Right)"><span class="ico" data-icon="indent"></span></button>
-      <button class="icon-btn" id="btnOutdent" title="Outdent (Alt+Left)"><span class="ico" data-icon="outdent"></span></button>
-      <button class="icon-btn" id="btnLinkPrev" title="Link selected task to the task above (Finish-to-Start)"><span class="ico" data-icon="link"></span></button>
-      <button class="icon-btn" id="btnUnlink" title="Remove all predecessors from the selected task"><span class="ico" data-icon="unlink"></span></button>
-      <button class="icon-btn" id="btnDelete" title="Delete selected task (Delete)"><span class="ico" data-icon="trash"></span></button>
+      <button class="icon-btn" id="btnIndent" title="Indent — make subtask (Alt+Right)" aria-label="Indent"><span class="ico" data-icon="indent"></span></button>
+      <button class="icon-btn" id="btnOutdent" title="Outdent (Alt+Left)" aria-label="Outdent"><span class="ico" data-icon="outdent"></span></button>
+      <button class="icon-btn" id="btnLinkPrev" title="Link selected task to the task above (Finish-to-Start)" aria-label="Link to task above"><span class="ico" data-icon="link"></span></button>
+      <button class="icon-btn" id="btnUnlink" title="Remove all predecessors from the selected task" aria-label="Unlink predecessors"><span class="ico" data-icon="unlink"></span></button>
+      <button class="icon-btn" id="btnDelete" title="Delete selected task (Delete)" aria-label="Delete task"><span class="ico" data-icon="trash"></span></button>
       <span class="tb-sep"></span>
-      <button class="icon-btn crit-btn" id="btnCritical" title="Critical Path — highlight critical tasks"><span class="ico" data-icon="zap"></span></button>
-      <button class="icon-btn" id="btnLabels" title="Hide labels on the timeline"><span class="ico" data-icon="tag"></span></button>
+      <button class="icon-btn crit-btn" id="btnCritical" title="Critical Path — highlight critical tasks" aria-label="Toggle critical path"><span class="ico" data-icon="zap"></span></button>
+      <button class="icon-btn" id="btnLabels" title="Hide labels on the timeline" aria-label="Toggle timeline bar labels"><span class="ico" data-icon="tag"></span></button>
       <span class="tb-sep"></span>
-      <button class="icon-btn" id="btnZoomOut" title="Timeline zoom out — coarser (Ctrl+Scroll down, Ctrl+-)"><span class="ico" data-icon="zoomOut"></span></button>
-      <select id="zoomSelect" class="zoom-select zoom-select-wide" title="Timeline zoom granularity">
+      <button class="icon-btn" id="btnZoomOut" title="Timeline zoom out — coarser (Ctrl+Scroll down, Ctrl+-)" aria-label="Timeline zoom out"><span class="ico" data-icon="zoomOut"></span></button>
+      <select id="zoomSelect" class="zoom-select zoom-select-wide" title="Timeline zoom granularity" aria-label="Timeline zoom granularity">
         <option value="quarters-compact">Quarters · compact</option>
         <option value="quarters">Quarters</option>
         <option value="months">Months</option>
@@ -68,19 +68,20 @@
         <option value="hours">Hours</option>
         <option value="hours-wide">Hours · wide</option>
       </select>
-      <button class="icon-btn" id="btnZoomIn" title="Timeline zoom in — finer (Ctrl+Scroll up, Ctrl++)"><span class="ico" data-icon="zoomIn"></span></button>
-      <button class="icon-btn" id="btnToday" title="Scroll the timeline to today"><span class="ico" data-icon="calendar"></span></button>
+      <button class="icon-btn" id="btnZoomIn" title="Timeline zoom in — finer (Ctrl+Scroll up, Ctrl++)" aria-label="Timeline zoom in"><span class="ico" data-icon="zoomIn"></span></button>
+      <button class="icon-btn" id="btnZoomFit" title="Zoom to fit entire project in view" aria-label="Zoom to fit project"><span class="ico" data-icon="target"></span></button>
+      <button class="icon-btn" id="btnToday" title="Scroll the timeline to today" aria-label="Scroll to today"><span class="ico" data-icon="calendar"></span></button>
       <span class="tb-sep"></span>
-      <button class="icon-btn" id="btnColumns" title="Columns — add/remove, drag headers to reorder, drag edge to resize · double-click edge to auto-fit"><span class="ico" data-icon="columns"></span></button>
+      <button class="icon-btn" id="btnColumns" title="Columns — add/remove, drag headers to reorder, drag edge to resize · double-click edge to auto-fit" aria-label="Configure table columns"><span class="ico" data-icon="columns"></span></button>
       <span class="tb-sep"></span>
-      <select id="durFormat" class="zoom-select dur-format" title="Duration display unit — the selected unit is shown beside the duration number">
+      <select id="durFormat" class="zoom-select dur-format" title="Duration display unit — the selected unit is shown beside the duration number" aria-label="Duration display unit">
         <option value="d" selected>d · days</option>
         <option value="w">w · weeks</option>
         <option value="m">m · months</option>
       </select>
       <span class="tb-sep"></span>
-      <input id="taskSearch" class="tb-search" type="search" placeholder="Search tasks…" title="Search tasks by description or notes" autocomplete="off" spellcheck="false">
-      <select id="taskFilter" class="zoom-select" title="Filter tasks">
+      <input id="taskSearch" class="tb-search" type="search" placeholder="Search tasks…" title="Search tasks by description, assignee or notes" aria-label="Search tasks" autocomplete="off" spellcheck="false">
+      <select id="taskFilter" class="zoom-select" title="Filter tasks" aria-label="Filter tasks">
         <option value="all">All tasks</option>
         <option value="critical">Critical</option>
         <option value="incomplete">Incomplete</option>
@@ -89,17 +90,18 @@
         <option value="notes">Has notes</option>
         <option value="overdue">Overdue</option>
       </select>
-      <select id="phaseFilter" class="zoom-select" title="Filter by phase / top-level summary">
+      <select id="phaseFilter" class="zoom-select" title="Filter by phase / top-level summary" aria-label="Filter by phase">
         <option value="">All phases</option>
       </select>
-      <select id="groupTasks" class="zoom-select" title="Group tasks">
+      <select id="groupTasks" class="zoom-select" title="Group tasks" aria-label="Group tasks">
         <option value="none">No grouping</option>
         <option value="summary">Group by phase</option>
+        <option value="assignee">Group by assignee</option>
         <option value="color">Group by color</option>
         <option value="status">Group by status</option>
       </select>
-      <button class="icon-btn" id="btnExpandAll" title="Expand all summaries"><span class="ico" data-icon="chevronDown"></span></button>
-      <button class="icon-btn" id="btnCollapseAll" title="Collapse all summaries"><span class="ico" data-icon="chevronRight"></span></button>
+      <button class="icon-btn" id="btnExpandAll" title="Expand all summaries" aria-label="Expand all summaries"><span class="ico" data-icon="chevronDown"></span></button>
+      <button class="icon-btn" id="btnCollapseAll" title="Collapse all summaries" aria-label="Collapse all summaries"><span class="ico" data-icon="chevronRight"></span></button>
       <span class="tb-spacer"></span>
     </div>
 
@@ -142,7 +144,7 @@
             <div class="brand-sub">Neon Gantt Planner — auto scheduling, dependencies, critical path</div>
           </div>
         </div>
-        <button class="icon-btn theme-toggle" id="welcomeTheme" title="Toggle light / dark mode"></button>
+        <button class="icon-btn theme-toggle" id="welcomeTheme" title="Toggle light / dark mode" aria-label="Toggle light or dark mode"></button>
       </div>
 
       <div class="welcome-grid">
@@ -191,17 +193,22 @@
   <!-- ================= OVERLAYS ================= -->
   <div class="ctx-menu" id="contextMenu" role="menu"></div>
 
+  <div class="bar-tooltip" id="barTooltip" role="tooltip" hidden></div>
+
   <div class="modal-root" id="modalRoot" hidden>
     <div class="modal-backdrop" data-close-modal></div>
     <div class="modal-card" id="modalCard" role="dialog" aria-modal="true"></div>
   </div>
 
-  <div class="toast-root" id="toasts"></div>
+  <div class="toast-root" id="toasts" aria-live="polite"></div>
 
   <input type="file" id="importFile" accept=".json,application/json" hidden>
   <input type="file" id="csvFile" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden>
 
   <script src="scheduler.js"></script>
+  <script src="storage.js"></script>
+  <script src="csv.js"></script>
+  <script src="export.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

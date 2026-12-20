@@ -241,4 +241,24 @@ test('workdaysPerWeek reflects custom calendar workweeks', () => {
   assert.strictEqual(JG.workdaysPerWeek(JG.normalizeCalendar({ workdays: [false, true, true, true, true, false, false] })), 4);
 });
 
+test('computeWbsCodes generates hierarchical outline numbers and computeSchedule exposes them', () => {
+  const tasks = [
+    mk('p1', { level: 0 }),
+    mk('a', { level: 1 }),
+    mk('a1', { level: 2 }),
+    mk('a2', { level: 2 }),
+    mk('b', { level: 1 }),
+    mk('p2', { level: 0 }),
+    mk('c', { level: 1 }),
+  ];
+  const d = JG.computeSchedule({ startDate: '2026-12-21', tasks });
+  assert.strictEqual(d.wbs.get('p1'), '1');
+  assert.strictEqual(d.wbs.get('a'), '1.1');
+  assert.strictEqual(d.wbs.get('a1'), '1.1.1');
+  assert.strictEqual(d.wbs.get('a2'), '1.1.2');
+  assert.strictEqual(d.wbs.get('b'), '1.2');
+  assert.strictEqual(d.wbs.get('p2'), '2');
+  assert.strictEqual(d.wbs.get('c'), '2.1');
+});
+
 if (process.exitCode) console.error('\nSome tests failed.'); else console.log(`\nAll ${passed} tests passed.`);

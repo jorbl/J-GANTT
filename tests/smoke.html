@@ -705,7 +705,7 @@
     check('export modal offers format, page, zoom, dates, columns, compact columns, theme, colors', !!q('#exKind') && !!q('#exPageFormat') && !!q('#exZoom') && !!q('#exStart') && !!q('#exEnd') && !!q('#exCols') && !!q('#exCompact') && !!q('#exTheme') && !!q('#exColors') && !!q('#exRes'));
     check('export modal zoom select lists all 10 levels', q('#exZoom').options.length === 10, q('#exZoom').options.length);
     check('export modal JPG page formats available', q('#exPageFormat').options.length === 6 && /16:9/.test(q('#exPageFormat').textContent), q('#exPageFormat').textContent);
-    check('export modal asks which columns to display', qa('#exCols input[type="checkbox"]').length === 19 && qa('#exCols label').some(l => l.textContent.trim() === 'Description') && qa('#exCols label').some(l => l.textContent.trim() === 'Baseline Start') && qa('#exCols label').some(l => l.textContent.trim() === 'Start Variance'), qa('#exCols label').map(l => l.textContent.trim()).join(' | '));
+    check('export modal asks which columns to display', qa('#exCols input[type="checkbox"]').length === 21 && qa('#exCols label').some(l => l.textContent.trim() === 'Description') && qa('#exCols label').some(l => l.textContent.trim() === 'WBS') && qa('#exCols label').some(l => l.textContent.trim() === 'Assignee') && qa('#exCols label').some(l => l.textContent.trim() === 'Baseline Start') && qa('#exCols label').some(l => l.textContent.trim() === 'Start Variance'), qa('#exCols label').map(l => l.textContent.trim()).join(' | '));
     const exCb = col => q('#exCols input[data-col="' + col + '"]');
     check('export columns default to the table columns', exCb('name') && exCb('name').checked && exCb('start') && exCb('start').checked && exCb('notes') && !exCb('notes').checked);
     const panelsWithLabels = (() => {
@@ -915,11 +915,16 @@
     d.getElementById('btnHome').click();
     await sleep(60);
     const beforeDel = qa('#recentList .recent-item').length;
-    w.confirm = () => true;
     const delBtn = q('#recentList .recent-del');
+    const delId = delBtn ? delBtn.dataset.del : null;
     if (delBtn) delBtn.click();
     await sleep(40);
+    const confirmOk = q('#confirmOk');
+    check('delete recent opens styled confirmation modal', !d.getElementById('modalRoot').hidden && !!confirmOk);
+    if (confirmOk) confirmOk.click();
+    await sleep(40);
     check('delete recent removes project from welcome', qa('#recentList .recent-item').length === beforeDel - 1, beforeDel + ' -> ' + qa('#recentList .recent-item').length);
+    check('delete recent also removes orphaned history key', delId && w.localStorage.getItem('jgantt.v1.history.' + delId) === null, w.localStorage.getItem('jgantt.v1.history.' + delId));
 
     // ---------- whole-interface zoom ----------
     const scaleVar = () => d.documentElement.style.getPropertyValue('--ui-scale');
@@ -1003,7 +1008,8 @@
     await sleep(100);
     check('settings apply closes modal', d.getElementById('modalRoot').hidden);
     check('holiday shifts dependent task start', fieldOf(3, 'start') && fieldOf(3, 'start').value === '2026-12-30', fieldOf(3, 'start') && fieldOf(3, 'start').value);
-    const finTxt = qa('.trow')[3] ? qa('.trow')[3].querySelector('.c-finish .ro').textContent.trim() : '';
+    const finEl = qa('.trow')[3] ? qa('.trow')[3].querySelector('.c-finish .date-display, .c-finish .ro') : null;
+    const finTxt = finEl ? finEl.textContent.trim() : '';
     check('localization date format (ISO) applied', /^\d{4}-\d{2}-\d{2}$/.test(finTxt), finTxt);
     check('status date marks overdue tasks', qa('.trow.overdue').length > 0 && /Status date/.test(d.getElementById('statusMid').textContent), qa('.trow.overdue').length + ' | ' + d.getElementById('statusMid').textContent);
     check('status date line drawn on chart', qa('.status-line').length === 1, qa('.status-line').length);
@@ -1134,7 +1140,7 @@
     const multiBytes = multiKey ? exportFiles[multiKey] : null;
     let multiPdf = '';
     if (multiBytes) { try { multiPdf = new TextDecoder('latin1').decode(multiBytes); } catch (e) { multiPdf = ''; } }
-    check('multi-page PDF has multiple page objects', /\/Count [2-9]/.test(multiPdf) && (multiPdf.match(/\/Type \/Page\b/g) || []).length >= 2, multiKey || 'no export');
+    check('multi-page PDF has multiple page objects', /\/Count ([2-9]|[1-9]\d+)\b/.test(multiPdf) && (multiPdf.match(/\/Type \/Page\b/g) || []).length >= 2, multiKey || 'no export');
     check('multi-page PDF has valid header and EOF', multiPdf.slice(0, 8) === '%PDF-1.4' && /%%EOF\s*$/.test(multiPdf));
 
     // templates from welcome + version history restore
@@ -1242,6 +1248,127 @@
     durSel2.dispatchEvent(new w.Event('change', { bubbles: true }));
     await sleep(40);
     check('6-day workweek converts 1w to 6 working days', fieldOf(0, 'dur') && fieldOf(0, 'dur').value === '6', fieldOf(0, 'dur') && fieldOf(0, 'dur').value);
+
+    // ---------- Section 3-7 feature & regression checks ----------
+    // 1) Editable Finish date in table recalculates duration
+    const finInp = fieldOf(0, 'finish');
+    const startVal0 = fieldOf(0, 'start') ? fieldOf(0, 'start').value : '';
+    check('leaf task exposes editable finish date input', !!finInp && finInp.type === 'date', finInp && finInp.type);
+    if (finInp && startVal0) {
+      // Shift finish to 1 day after start (2 working days on 6-day workweek)
+      const sdMs = Date.parse(startVal0 + 'T00:00:00Z');
+      const nextIso = new Date(sdMs + 86400000).toISOString().slice(0, 10);
+      finInp.value = nextIso;
+      finInp.dispatchEvent(new w.Event('change', { bubbles: true }));
+      await sleep(40);
+      check('editing finish date updates task duration', fieldOf(0, 'dur') && Number(fieldOf(0, 'dur').value) === 2, fieldOf(0, 'dur') && fieldOf(0, 'dur').value);
+    }
+
+    // 2) WBS & Assignee columns + Assignee editing + Group by Assignee
+    d.getElementById('btnColumns').click();
+    await sleep(30);
+    const wbsMenuItem = qa('#contextMenu .menu-item').find(el => el.querySelector('.menu-label').textContent === 'WBS');
+    if (wbsMenuItem) wbsMenuItem.click();
+    await sleep(30);
+    const asgMenuItem = qa('#contextMenu .menu-item').find(el => el.querySelector('.menu-label').textContent === 'Assignee');
+    if (asgMenuItem) asgMenuItem.click();
+    await sleep(30);
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(25);
+    const firstWbs = rows()[0] && rows()[0].querySelector('.c-wbs .ro');
+    check('WBS column renders outline numbers', !!firstWbs && firstWbs.textContent.trim() === '1', firstWbs && firstWbs.textContent);
+    const asg0 = fieldOf(0, 'assignee');
+    if (asg0) {
+      asg0.value = 'Alice';
+      asg0.dispatchEvent(new w.Event('change', { bubbles: true }));
+      await sleep(35);
+    }
+    check('Assignee cell saves value', fieldOf(0, 'assignee') && fieldOf(0, 'assignee').value === 'Alice', fieldOf(0, 'assignee') && fieldOf(0, 'assignee').value);
+    const grpSel2 = d.getElementById('groupTasks');
+    grpSel2.value = 'assignee';
+    grpSel2.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(40);
+    check('Group by Assignee creates Alice and Unassigned groups', qa('.trow.group-row').some(el => /Alice/.test(el.textContent)) && qa('.trow.group-row').some(el => /Unassigned/.test(el.textContent)), qa('.trow.group-row').map(e => e.textContent).join(' | '));
+    // Row drag grip should be marked disabled while grouped
+    check('row drag grip is disabled while grouped', !!q('.row-grip.disabled'));
+    grpSel2.value = 'none';
+    grpSel2.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(40);
+
+    // 3) Zoom-to-Fit button
+    const zSel2 = d.getElementById('zoomSelect');
+    zSel2.value = 'quarters-compact';
+    zSel2.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(35);
+    d.getElementById('btnZoomFit').click();
+    await sleep(40);
+    check('Zoom to Fit selects a finer zoom than quarters-compact for a short schedule', zSel2.value !== 'quarters-compact', zSel2.value);
+
+    // 4) Gantt bar hover tooltip
+    const firstBar = q('.chart-row .bar');
+    if (firstBar) {
+      const br = firstBar.getBoundingClientRect();
+      firstBar.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: br.left + 8, clientY: br.top + 6 }));
+      await sleep(25);
+    }
+    const tipEl = d.getElementById('barTooltip');
+    check('Gantt bar hover shows tooltip', !!tipEl && !tipEl.hidden && /Alice/.test(tipEl.textContent), tipEl && tipEl.textContent);
+    if (firstBar) {
+      d.getElementById('chartBody').dispatchEvent(new w.MouseEvent('mouseleave', { bubbles: false }));
+      await sleep(20);
+    }
+    check('leaving chart hides bar tooltip', !!tipEl && tipEl.hidden);
+
+    // 5) Vector SVG export
+    d.getElementById('btnExport').click();
+    await sleep(90);
+    q('#exKind').value = 'svg';
+    q('#exKind').dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(80);
+    const callsBeforeSvg = exportCalls.length;
+    q('#exExportBtn').click();
+    await sleep(350);
+    const svgKey = exportCalls.length > callsBeforeSvg ? exportCalls[exportCalls.length - 1].suggestedName : null;
+    const svgBytes = svgKey ? exportFiles[svgKey] : null;
+    const svgText = svgBytes ? new TextDecoder('utf-8').decode(svgBytes) : '';
+    check('SVG export produces valid SVG markup', !!svgKey && svgKey.endsWith('.svg') && svgText.startsWith('<?xml') && /<svg\b/.test(svgText) && /<\/svg>\s*$/.test(svgText), svgKey || 'no svg');
+    if (!d.getElementById('modalRoot').hidden) {
+      d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await sleep(30);
+    }
+
+    // 6) Manual "Save Snapshot Now" + undoable Version History restore + settings undo
+    d.getElementById('btnSettings').click();
+    await sleep(50);
+    const snapBtn = q('#setSaveSnapshot');
+    check('Project Settings exposes Save Snapshot Now button', !!snapBtn);
+    if (snapBtn) snapBtn.click();
+    await sleep(40);
+    // Close settings, rename task 0, then restore snapshot and undo restore via Ctrl+Z
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(30);
+    const origName0 = fieldOf(0, 'name').value;
+    fieldOf(0, 'name').value = 'Renamed After Snapshot';
+    fieldOf(0, 'name').dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(40);
+    d.getElementById('btnSettings').click();
+    await sleep(50);
+    const latestRestore = q('#setHistoryList [data-restore-history="0"]');
+    if (latestRestore) latestRestore.click();
+    await sleep(60);
+    check('restoring latest snapshot reverts task name', fieldOf(0, 'name') && fieldOf(0, 'name').value === origName0, fieldOf(0, 'name') && fieldOf(0, 'name').value);
+    d.getElementById('btnUndo').click();
+    await sleep(50);
+    check('Ctrl+Z / Undo reverses version history restore', fieldOf(0, 'name') && fieldOf(0, 'name').value === 'Renamed After Snapshot', fieldOf(0, 'name') && fieldOf(0, 'name').value);
+
+    // 7) Context menu keyboard navigation
+    rows()[0].dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 140, button: 2 }));
+    await sleep(25);
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await sleep(20);
+    check('context menu ArrowDown sets keyboard focus on first item', !!q('#contextMenu .menu-item.kbd-focus'));
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(20);
 
     done();
   }

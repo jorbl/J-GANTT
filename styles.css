@@ -323,6 +323,8 @@ button { color: inherit; }
 .btn.primary:hover:not(:disabled) { box-shadow: 0 0 0 3px var(--focus-ring), 0 6px 22px var(--glow-faint); border-color: transparent; }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 5px 8px; min-height: 30px; font-size: 12px; border-radius: 8px; }
+.btn.danger { background: var(--danger); border-color: transparent; color: #fff; box-shadow: 0 4px 16px var(--danger-bg); }
+.btn.danger:hover:not(:disabled) { filter: brightness(1.08); border-color: transparent; box-shadow: 0 0 0 3px var(--danger-bg); }
 .btn.danger-ghost { background: transparent; color: var(--danger); }
 .btn.danger-ghost:hover:not(:disabled) { background: var(--danger-bg); border-color: var(--danger); box-shadow: 0 0 14px var(--danger-bg); }
 .btn.active, .icon-btn.active {
@@ -491,13 +493,15 @@ button { color: inherit; }
 }
 /* column widths (defaults mirrored in COL_DEFAULT_W in app.js; resized via --cw-* vars) */
 .c-id { flex: 0 0 var(--cw-id, 48px); }
+.c-wbs { flex: 0 0 var(--cw-wbs, 62px); }
 .c-ind { flex: 0 0 var(--cw-ind, 46px); justify-content: center; padding: 0 3px; gap: 1px; }
 .c-name { flex: 0 0 var(--cw-name, 160px); padding-right: 4px; }
 .c-dur { flex: 0 0 var(--cw-dur, 86px); }
 .c-start { flex: 0 0 var(--cw-start, 132px); }
-.c-finish { flex: 0 0 var(--cw-finish, 92px); }
+.c-finish { flex: 0 0 var(--cw-finish, 126px); }
 .c-preds { flex: 0 0 var(--cw-preds, 108px); }
 .c-prog { flex: 0 0 var(--cw-prog, 86px); }
+.c-assignee { flex: 0 0 var(--cw-assignee, 120px); }
 .c-actualStart { flex: 0 0 var(--cw-actualStart, 126px); }
 .c-actualFinish { flex: 0 0 var(--cw-actualFinish, 126px); }
 .c-remaining { flex: 0 0 var(--cw-remaining, 92px); }
@@ -510,6 +514,7 @@ button { color: inherit; }
 .c-slack { flex: 0 0 var(--cw-slack, 74px); }
 .c-notes { flex: 0 0 var(--cw-notes, 180px); }
 .cell.c-remaining, .cell.c-blDur, .cell.c-varStart, .cell.c-varFinish, .cell.c-varDur { justify-content: flex-end; }
+.cell.c-wbs { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .cell { min-width: 0; }
 
 .cell.c-id { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; justify-content: flex-start; gap: 3px; padding: 0 4px 0 2px; }
@@ -524,7 +529,10 @@ button { color: inherit; }
   opacity: 0.45;
   cursor: grab;
   border-radius: 4px;
+  touch-action: none;
 }
+.row-grip.disabled { opacity: 0.18; cursor: not-allowed; }
+.trow:hover .row-grip.disabled { opacity: 0.25; color: var(--muted); }
 .row-grip svg { width: 13px; height: 13px; display: block; }
 .trow:hover .row-grip { opacity: 1; color: var(--accent); }
 .row-grip:active { cursor: grabbing; }
@@ -1613,6 +1621,34 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 body.dragging.ew, body.dragging.ew * { cursor: ew-resize !important; }
 body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-select: none !important; }
 
+.bar, .milestone, .bar-handle, .bar-connector, .th-resize, .splitter { touch-action: none; }
+.menu-item.kbd-focus { background: var(--menu-hover); outline: 1px solid var(--accent); outline-offset: -1px; }
+
+/* ---------- bar hover / drag tooltip ---------- */
+
+.bar-tooltip {
+  position: fixed;
+  z-index: 250;
+  pointer-events: none;
+  max-width: 280px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg), 0 0 18px var(--glow-faint);
+  backdrop-filter: blur(12px);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.bar-tooltip[hidden] { display: none; }
+.bar-tooltip .bt-title { font-weight: 700; font-size: 12.5px; color: var(--text); margin-bottom: 4px; word-break: break-word; }
+.bar-tooltip .bt-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-variant-numeric: tabular-nums; }
+.bar-tooltip .bt-k { color: var(--muted); font-weight: 600; }
+.bar-tooltip .bt-v { color: var(--text); text-align: right; }
+.bar-tooltip .bt-v.crit { color: var(--crit); font-weight: 700; }
+.bar-tooltip .bt-v.ok { color: var(--ok); font-weight: 600; }
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 760px) {
@@ -1623,4 +1659,40 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   .modal-grid { grid-template-columns: 1fr; }
   .brand-sub { display: none; }
   .statusbar #statusMid { display: none; }
+}
+
+/* ---------- print ---------- */
+
+@media print {
+  @page { size: landscape; margin: 10mm; }
+  html, body {
+    width: auto !important;
+    height: auto !important;
+    transform: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f1533 !important;
+  }
+  .toolbar, .top-actions, .statusbar, .welcome, .ctx-menu, .modal-root, .toast-root, .bar-tooltip, .splitter, .row-grip, .bar-connector {
+    display: none !important;
+  }
+  .topbar {
+    box-shadow: none !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+  }
+  .workspace {
+    display: flex !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+  .table-pane, .chart-pane {
+    overflow: visible !important;
+    height: auto !important;
+    background: #ffffff !important;
+  }
+  .bar, .milestone .diamond, .bar-progress {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
 }

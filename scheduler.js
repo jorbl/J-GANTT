@@ -182,6 +182,21 @@
     return { roots, nodeOf, parentOf, summaryIds, childrenOf };
   }
 
+  /** Compute hierarchical WBS outline codes (e.g. "1", "1.1", "1.2", "2") for each task id. */
+  function computeWbsCodes(tasks, structureArg) {
+    const structure = structureArg || analyzeStructure(tasks || []);
+    const wbs = new Map();
+    function walk(nodes, prefix) {
+      for (let i = 0; i < nodes.length; i++) {
+        const code = prefix ? `${prefix}.${i + 1}` : String(i + 1);
+        wbs.set(nodes[i].task.id, code);
+        if (nodes[i].children.length) walk(nodes[i].children, code);
+      }
+    }
+    walk(structure.roots, '');
+    return wbs;
+  }
+
   function findCycleNodes(tasks, adj) {
     const color = new Map();
     const stack = [];
@@ -535,7 +550,8 @@
       info.set(sid, { float: fl, critical: summaryCritical(sid), cyclic: false });
     }
 
-    return { summaryIds, childrenOf, cyclic, info };
+    const wbs = computeWbsCodes(tasks, structure);
+    return { summaryIds, childrenOf, cyclic, info, wbs, structure };
   }
 
   const api = {
@@ -544,7 +560,7 @@
     dayFromStr, strFromDay, todayDay,
     dow, normalizeCalendar, isWorkday, workdaysPerWeek, snapFwd, snapBwd, shiftWorkdays, workdaysInclusive, workdayDiff, signedWorkdayDiff,
     startOfWeek, startOfWeekMonday, monthStart, addMonths,
-    normalizeLevels, analyzeStructure, findCycleNodes, wouldCreateCycle, computeSchedule,
+    normalizeLevels, analyzeStructure, computeWbsCodes, findCycleNodes, wouldCreateCycle, computeSchedule,
   };
 
   root.JGScheduler = api;
