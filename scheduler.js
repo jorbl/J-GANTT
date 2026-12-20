@@ -67,6 +67,12 @@
     const c = cal || DEFAULT_CAL;
     return !!c.workdays[dow(n)] && !c.holidays.has(n);
   }
+  function workdaysPerWeek(cal) {
+    const c = cal || DEFAULT_CAL;
+    let n = 0;
+    for (let i = 0; i < 7; i++) if (c.workdays[i]) n += 1;
+    return n || 5;
+  }
   function snapFwd(n, cal) { let x = n; while (!isWorkday(x, cal)) x += 1; return x; }
   function snapBwd(n, cal) { let x = n; while (!isWorkday(x, cal)) x -= 1; return x; }
 
@@ -200,6 +206,39 @@
     return cyc;
   }
 
+  /**
+   * Check whether adding predecessor edge `predId -> taskId` would create a cycle
+   * across both dependency edges and summary/child hierarchy rollup edges.
+   */
+  function wouldCreateCycle(tasks, predId, taskId) {
+    if (!predId || !taskId || predId === taskId) return true;
+    if (!Array.isArray(tasks) || !tasks.length) return false;
+    const structure = analyzeStructure(tasks);
+    const adj = new Map(tasks.map(t => [t.id, []]));
+    for (const t of tasks) {
+      if (structure.summaryIds.has(t.id)) continue;
+      for (const p of (t.preds || [])) {
+        if (p && adj.has(p.id)) adj.get(p.id).push(t.id);
+      }
+    }
+    for (const [sid, kids] of structure.childrenOf) {
+      for (const k of kids) {
+        if (adj.has(k.id)) adj.get(k.id).push(sid);
+      }
+    }
+    const seen = new Set();
+    const stack = [taskId];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === predId) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      const nexts = adj.get(cur) || [];
+      for (let i = 0; i < nexts.length; i++) stack.push(nexts[i]);
+    }
+    return false;
+  }
+
   // ---------- scheduling ----------
 
   /**
@@ -247,6 +286,7 @@
         const ms = !!t.milestone || dur === 0;
         t.milestone = ms;
         t.dur = ms ? 0 : Math.max(1, dur);
+        if (t.manual || !t.preds.length) t.constraint = null;
       }
     }
 
@@ -307,21 +347,28 @@
           const sd = dayFromStr(t.start);
           const s = snapFwd(sd !== null ? sd : projectStartDay, cal);
           const d = Math.max(0, Math.round(Number(t.dur) || 0));
-          sched.set(id, { start: s, finish: d > 0 ? shiftWorkdays(s, d - 1, cal) : s, dur: d, percent: pctOf(t) });
+          const pct = pctOf(t);
+          sched.set(id, { start: s, finish: d > 0 ? shiftWorkdays(s, d - 1, cal) : s, dur: d, work: d, doneWork: d * pct / 100, percent: pct });
         } else {
-          let s = Infinity, f = -Infinity, wsum = 0, psum = 0;
+          let s = Infinity, f = -Infinity, wsum = 0, doneSum = 0, msum = 0, mcnt = 0;
           for (const k of kids) {
             if (k.start < s) s = k.start;
             if (k.finish > f) f = k.finish;
-            const w = k.dur > 0 ? k.dur : 1;
-            wsum += w;
-            psum += k.percent * w;
+            const w = k.work || 0;
+            if (w > 0) {
+              wsum += w;
+              doneSum += (k.doneWork != null ? k.doneWork : w * k.percent / 100);
+            }
+            msum += k.percent;
+            mcnt += 1;
           }
           sched.set(id, {
             start: s,
             finish: f,
             dur: workdaysInclusive(s, f, cal),
-            percent: wsum ? Math.round(psum / wsum) : 0,
+            work: wsum,
+            doneWork: doneSum,
+            percent: wsum > 0 ? Math.round((doneSum / wsum) * 100) : (mcnt ? Math.round(msum / mcnt) : 0),
           });
         }
         continue;
@@ -354,8 +401,8 @@
           } else if (p.type === 'SF') {
             const fReq = shiftWorkdays(ps.start, p.lag, cal);
             sReq = dur > 0 ? shiftWorkdays(fReq, -(dur - 1), cal) : fReq;
-          } else { // FS: lag is extra working days after the normal next-day start
-            sReq = shiftWorkdays(ps.finish, 1 + p.lag, cal);
+          } else { // FS: 0-day milestones take no working day, so successors start on the same day + lag
+            sReq = shiftWorkdays(ps.finish, (ps.dur > 0 ? 1 : 0) + p.lag, cal);
           }
           if (sReq > req) req = sReq;
         }
@@ -372,7 +419,8 @@
       }
 
       const finish = dur > 0 ? shiftWorkdays(start, dur - 1, cal) : start;
-      sched.set(id, { start, finish, dur, percent: pctOf(t) });
+      const pct = pctOf(t);
+      sched.set(id, { start, finish, dur, work: dur, doneWork: dur * pct / 100, percent: pct });
     }
 
     // --- cyclic fallback (keeps the app responsive; flagged as an error) ---
@@ -383,7 +431,8 @@
       const dur = milestone ? 0 : Math.max(1, Math.round(Number(t.dur) || 1));
       const sd = dayFromStr(t.start);
       const s = snapFwd(sd !== null ? sd : projectStartDay, cal);
-      sched.set(id, { start: s, finish: dur > 0 ? shiftWorkdays(s, dur - 1, cal) : s, dur, percent: pctOf(t) });
+      const pct = pctOf(t);
+      sched.set(id, { start: s, finish: dur > 0 ? shiftWorkdays(s, dur - 1, cal) : s, dur, work: dur, doneWork: dur * pct / 100, percent: pct });
     }
 
     // --- write results back to tasks ---
@@ -403,6 +452,8 @@
     const depOut = new Map(tasks.map(t => [t.id, []]));
     for (const e of depEdges) {
       if (cyclic.has(e.from) || cyclic.has(e.to)) continue;
+      const succ = byId.get(e.to);
+      if (succ && succ.manual) continue; // manual tasks ignore predecessor constraints
       depOut.get(e.from).push(e);
     }
     const sumOut = new Map(tasks.map(t => [t.id, []]));
@@ -429,7 +480,7 @@
         const lag = e.lag || 0;
         let reqLF;
         if (e.type === 'FS') {
-          reqLF = shiftWorkdays(sls, -(1 + lag), cal);
+          reqLF = shiftWorkdays(sls, -((s.dur > 0 ? 1 : 0) + lag), cal);
         } else if (e.type === 'SS') {
           const ls = shiftWorkdays(sls, -lag, cal);
           reqLF = s.dur > 0 ? shiftWorkdays(ls, s.dur - 1, cal) : ls;
@@ -447,7 +498,7 @@
       }
 
       lateFinish.set(id, lf);
-      const fl = workdayDiff(s.finish, lf, cal);
+      const fl = signedWorkdayDiff(s.finish, lf, cal);
       floatMap.set(id, fl);
     }
 
@@ -460,7 +511,7 @@
       }
       if (summaryIds.has(t.id)) continue;
       const fl = floatMap.has(t.id) ? floatMap.get(t.id) : null;
-      const crit = fl === 0 && !t.manual;
+      const crit = fl !== null && fl <= 0 && !t.manual;
       leafCritical.set(t.id, crit);
       info.set(t.id, { float: fl, critical: crit, cyclic: false });
     }
@@ -491,9 +542,9 @@
     DAY_MS,
     DEFAULT_WORKDAYS,
     dayFromStr, strFromDay, todayDay,
-    dow, normalizeCalendar, isWorkday, snapFwd, snapBwd, shiftWorkdays, workdaysInclusive, workdayDiff, signedWorkdayDiff,
+    dow, normalizeCalendar, isWorkday, workdaysPerWeek, snapFwd, snapBwd, shiftWorkdays, workdaysInclusive, workdayDiff, signedWorkdayDiff,
     startOfWeek, startOfWeekMonday, monthStart, addMonths,
-    normalizeLevels, analyzeStructure, findCycleNodes, computeSchedule,
+    normalizeLevels, analyzeStructure, findCycleNodes, wouldCreateCycle, computeSchedule,
   };
 
   root.JGScheduler = api;

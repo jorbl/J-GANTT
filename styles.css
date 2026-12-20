@@ -498,8 +498,18 @@ button { color: inherit; }
 .c-finish { flex: 0 0 var(--cw-finish, 92px); }
 .c-preds { flex: 0 0 var(--cw-preds, 108px); }
 .c-prog { flex: 0 0 var(--cw-prog, 86px); }
+.c-actualStart { flex: 0 0 var(--cw-actualStart, 126px); }
+.c-actualFinish { flex: 0 0 var(--cw-actualFinish, 126px); }
+.c-remaining { flex: 0 0 var(--cw-remaining, 92px); }
+.c-blStart { flex: 0 0 var(--cw-blStart, 126px); }
+.c-blFinish { flex: 0 0 var(--cw-blFinish, 126px); }
+.c-blDur { flex: 0 0 var(--cw-blDur, 98px); }
+.c-varStart { flex: 0 0 var(--cw-varStart, 84px); }
+.c-varFinish { flex: 0 0 var(--cw-varFinish, 86px); }
+.c-varDur { flex: 0 0 var(--cw-varDur, 78px); }
 .c-slack { flex: 0 0 var(--cw-slack, 74px); }
 .c-notes { flex: 0 0 var(--cw-notes, 180px); }
+.cell.c-remaining, .cell.c-blDur, .cell.c-varStart, .cell.c-varFinish, .cell.c-varDur { justify-content: flex-end; }
 .cell { min-width: 0; }
 
 .cell.c-id { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; justify-content: flex-start; gap: 3px; padding: 0 4px 0 2px; }

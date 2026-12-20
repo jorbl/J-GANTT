@@ -68,7 +68,7 @@ test('sample project scheduling (FS / SS / milestone / rollup / critical path)',
 
   assert.strictEqual(by('summary').start, '2026-12-21');
   assert.strictEqual(by('summary').finish, '2027-01-29');
-  assert.strictEqual(by('summary').percent, 39);
+  assert.strictEqual(by('summary').percent, 40);
 
   assert.strictEqual(d.info.get('kick').critical, true);
   assert.strictEqual(d.info.get('req').critical, true);
@@ -151,6 +151,94 @@ test('dependency cycle is detected and does not hang', () => {
   assert.strictEqual(d.info.get('b').cyclic, true);
   assert.strictEqual(d.info.get('c').cyclic, false);
   assert.strictEqual(tasks[2].start, '2026-12-21');
+});
+
+test('wouldCreateCycle detects direct, indirect, and summary cycles while allowing diamond DAGs', () => {
+  const tasks = [
+    mk('sum', { level: 0 }),
+    mk('a', { level: 1 }),
+    mk('b', { level: 1, preds: [{ id: 'a', type: 'FS', lag: 0 }] }),
+    mk('c', { level: 1, preds: [{ id: 'b', type: 'FS', lag: 0 }] }),
+    mk('x', { level: 0, preds: [{ id: 'sum', type: 'FS', lag: 0 }] }),
+  ];
+  // Valid diamond/transitive link a -> c is NOT a cycle
+  assert.strictEqual(JG.wouldCreateCycle(tasks, 'a', 'c'), false);
+  // Direct cycle b -> a and indirect cycle c -> a
+  assert.strictEqual(JG.wouldCreateCycle(tasks, 'b', 'a'), true);
+  assert.strictEqual(JG.wouldCreateCycle(tasks, 'c', 'a'), true);
+  // Summary hierarchy cycle: x depends on sum, sum rolls up a, so x -> a would cycle
+  assert.strictEqual(JG.wouldCreateCycle(tasks, 'x', 'a'), true);
+  // Ancestor summary as predecessor of its child: sum -> a would cycle
+  assert.strictEqual(JG.wouldCreateCycle(tasks, 'sum', 'a'), true);
+});
+
+test('0-day milestones in FS chains consume 0 working days and preserve critical path', () => {
+  const tasks = [
+    mk('a', { dur: 5 }),                                               // Mon 12-21 .. Fri 12-25
+    mk('m', { dur: 0, milestone: true, preds: [{ id: 'a', type: 'FS', lag: 0 }] }), // Mon 12-28
+    mk('b', { dur: 3, preds: [{ id: 'm', type: 'FS', lag: 0 }] }),     // Mon 12-28 .. Wed 12-30
+    mk('c', { dur: 2, preds: [{ id: 'm', type: 'FS', lag: 1 }] }),     // Tue 12-29 .. Wed 12-30
+  ];
+  const d = JG.computeSchedule({ startDate: '2026-12-21', tasks });
+  assert.strictEqual(tasks[0].finish, '2026-12-25');
+  assert.strictEqual(tasks[1].start, '2026-12-28');
+  assert.strictEqual(tasks[1].finish, '2026-12-28');
+  assert.strictEqual(tasks[2].start, '2026-12-28');
+  assert.strictEqual(tasks[2].finish, '2026-12-30');
+  assert.strictEqual(tasks[3].start, '2026-12-29');
+  assert.strictEqual(tasks[3].finish, '2026-12-30');
+  assert.strictEqual(d.info.get('a').critical, true);
+  assert.strictEqual(d.info.get('a').float, 0);
+  assert.strictEqual(d.info.get('m').critical, true);
+  assert.strictEqual(d.info.get('m').float, 0);
+  assert.strictEqual(d.info.get('b').critical, true);
+  assert.strictEqual(d.info.get('b').float, 0);
+});
+
+test('nested summary % complete weights by total leaf work, with milestone-only fallback', () => {
+  const tasks = [
+    mk('root', { level: 0 }),
+    mk('sub', { level: 1 }),
+    mk('t1', { level: 2, dur: 1, start: '2026-12-21', percent: 100 }),
+    mk('t2', { level: 2, dur: 1, start: '2027-01-19', percent: 100 }), // 20 working days later -> sub span = 22d, work = 2d
+    mk('t3', { level: 1, dur: 10, start: '2026-12-21', percent: 0 }),  // work = 10d
+    mk('msRoot', { level: 0 }),
+    mk('m1', { level: 1, dur: 0, milestone: true, percent: 100 }),
+    mk('m2', { level: 1, dur: 0, milestone: true, percent: 0 }),
+  ];
+  JG.computeSchedule({ startDate: '2026-12-21', tasks });
+  assert.strictEqual(tasks[1].percent, 100);
+  assert.strictEqual(tasks[0].percent, 17); // 2 / (2 + 10) = 16.67% -> 17% (not span-distorted 69%)
+  assert.strictEqual(tasks[5].percent, 50); // milestone-only summary averages 100% and 0%
+});
+
+test('manual successor does not corrupt predecessor float or critical path', () => {
+  const tasks = [
+    mk('a', { dur: 5, start: '2026-12-21' }), // 12-21 .. 12-25
+    mk('man', { dur: 2, start: '2026-12-22', manual: true, preds: [{ id: 'a', type: 'FS', lag: 0 }] }),
+    mk('afterMan', { dur: 10, preds: [{ id: 'man', type: 'FS', lag: 0 }] }), // 12-24 .. 01-06
+  ];
+  const d = JG.computeSchedule({ startDate: '2026-12-21', tasks });
+  // `man` ignores `a`, so `a` has positive float to projectFinish (2027-01-06) and is NOT critical
+  assert.strictEqual(d.info.get('a').critical, false);
+  assert.ok(d.info.get('a').float > 0, 'expected positive float for a, got ' + d.info.get('a').float);
+});
+
+test('stale start constraint is cleared when task has no predecessors or is manual', () => {
+  const tasks = [
+    mk('a', { dur: 3, start: '2026-12-28', preds: [], constraint: '2026-12-28' }),
+    mk('b', { dur: 2, start: '2026-12-22', manual: true, preds: [{ id: 'a', type: 'FS', lag: 0 }], constraint: '2026-12-30' }),
+  ];
+  JG.computeSchedule({ startDate: '2026-12-21', tasks });
+  assert.strictEqual(tasks[0].constraint, null);
+  assert.strictEqual(tasks[0].start, '2026-12-28');
+  assert.strictEqual(tasks[1].constraint, null);
+});
+
+test('workdaysPerWeek reflects custom calendar workweeks', () => {
+  assert.strictEqual(JG.workdaysPerWeek(JG.normalizeCalendar(null)), 5);
+  assert.strictEqual(JG.workdaysPerWeek(JG.normalizeCalendar({ workweek: 'sat-thu' })), 6);
+  assert.strictEqual(JG.workdaysPerWeek(JG.normalizeCalendar({ workdays: [false, true, true, true, true, false, false] })), 4);
 });
 
 if (process.exitCode) console.error('\nSome tests failed.'); else console.log(`\nAll ${passed} tests passed.`);

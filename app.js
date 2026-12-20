@@ -24,7 +24,6 @@
   function workdaysInclusive(a, b) { return JG.workdaysInclusive(a, b, activeCal); }
   function workdayDiff(a, b) { return JG.workdayDiff(a, b, activeCal); }
   function isWorkdayDay(n) { return JG.isWorkday(n, activeCal); }
-  function weekStartOf(n) { return JG.startOfWeek(n, activeWeekStart); }
   function startOfWeekMonday(n) { return JG.startOfWeek(n, activeWeekStart); }
   function workdayVariance(aStr, bStr) {
     const a = dayFromStr(aStr), b = dayFromStr(bStr);
@@ -199,7 +198,10 @@
     { key: 'slate', label: 'Slate', c1: '#475569', c2: '#94a3b8', base: 'rgba(71, 85, 105, 0.35)', border: '#94a3b8', glow: 'rgba(71, 85, 105, 0.35)', swatch: 'linear-gradient(90deg, #475569, #94a3b8)' },
   ];
   const COLOR_KEYS = new Set(COLOR_PALETTE.map(c => c.key));
-  const DURATION_FACTORS = { d: 1, w: 5, m: 20 }; // working days per unit (1w = 5d, 1m = 4w = 20d)
+  function durationFactors() {
+    const w = JG.workdaysPerWeek(activeCal);
+    return { d: 1, w: w, m: w * 4 };
+  }
   const UI_SCALE_MIN = 0.75;
   const UI_SCALE_MAX = 1.35;
   const UI_SCALE_STEP = 0.05;
@@ -362,7 +364,8 @@
   function durationParts(days, unit) {
     const d = Math.max(0, Math.round(Number(days) || 0));
     const u = (unit === 'w' || unit === 'm') ? unit : 'd';
-    const v = d / DURATION_FACTORS[u];
+    const factors = durationFactors();
+    const v = d / factors[u];
     const num = Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
     return { num: num, unit: u, text: num + u };
   }
@@ -378,7 +381,8 @@
     if (!Number.isFinite(val)) return null;
     let u = (m[2] || defaultUnit || 'd').toLowerCase()[0];
     if (u !== 'd' && u !== 'w' && u !== 'm') u = 'd';
-    return Math.round(val * DURATION_FACTORS[u]);
+    const factors = durationFactors();
+    return Math.round(val * factors[u]);
   }
   function formatUpdated(iso) {
     const d = new Date(iso);
@@ -1504,22 +1508,7 @@
   function createsCycle(predId, taskId) {
     if (predId === taskId) return true;
     if (!project) return false;
-    const adj = new Map(project.tasks.map(t => [t.id, []]));
-    for (const t of project.tasks) {
-      for (const p of (t.preds || [])) {
-        if (adj.has(p.id)) adj.get(p.id).push(t.id);
-      }
-    }
-    const seen = new Set();
-    const stack = [taskId];
-    while (stack.length) {
-      const cur = stack.pop();
-      if (cur === predId) return true;
-      if (seen.has(cur)) continue;
-      seen.add(cur);
-      for (const nxt of (adj.get(cur) || [])) stack.push(nxt);
-    }
-    return false;
+    return JG.wouldCreateCycle(project.tasks, predId, taskId);
   }
 
   function previousLinkCandidate(t, a) {
@@ -2119,17 +2108,13 @@
     refresh();
   }
 
-  function setPercent(id, v) {
-    if (!project) return;
-    const t = findTask(id);
-    if (!t || derived.summaryIds.has(id)) return;
-    change(() => { t.percent = clamp(Math.round(v), 0, 100); });
-  }
   function setPercentTasks(ids, v) {
     if (!project) return;
-    const targets = (ids || []).map(findTask).filter(t => t && !derived.summaryIds.has(t.id));
+    const val = clamp(Math.round(v), 0, 100);
+    const targets = (ids || []).map(findTask).filter(t => t && !derived.summaryIds.has(t.id) && (Number(t.percent) || 0) !== val);
     if (!targets.length) return;
-    change(() => { for (const t of targets) t.percent = clamp(Math.round(v), 0, 100); });
+    change(() => { for (const t of targets) t.percent = val; });
+    toast(`Set progress to ${val}% on ${targets.length} task${targets.length === 1 ? '' : 's'}`, 'ok');
   }
 
   function setTasksColor(ids, key) {
@@ -2144,50 +2129,33 @@
     if (!targets.length) return;
     change(() => { for (const t of targets) t.color = val; });
   }
-  function setTaskColor(id, key) { setTasksColor([id], key); }
 
-  function toggleMilestone(id) {
-    if (!project) return;
-    const t = findTask(id);
-    if (!t || derived.summaryIds.has(id)) return;
-    change(() => {
-      if (t.milestone || t.dur === 0) { t.milestone = false; t.dur = 1; }
-      else { t.milestone = true; t.dur = 0; }
-    });
-  }
   function setMilestoneTasks(ids, makeMilestone) {
     if (!project) return;
-    const targets = (ids || []).map(findTask).filter(t => t && !derived.summaryIds.has(t.id));
+    const ms = !!makeMilestone;
+    const targets = (ids || []).map(findTask).filter(t => t && !derived.summaryIds.has(t.id) && (!!t.milestone !== ms || (ms ? t.dur !== 0 : t.dur < 1)));
     if (!targets.length) return;
     change(() => {
       for (const t of targets) {
-        if (makeMilestone) { t.milestone = true; t.dur = 0; }
+        if (ms) { t.milestone = true; t.dur = 0; }
         else { t.milestone = false; if (!t.dur || t.dur < 1) t.dur = 1; }
       }
     });
+    toast(ms ? `Marked ${targets.length} task${targets.length === 1 ? '' : 's'} as milestone` : `Converted ${targets.length} milestone${targets.length === 1 ? '' : 's'} to task`, 'ok');
   }
 
-  function toggleManual(id) {
-    if (!project) return;
-    const t = findTask(id);
-    if (!t || derived.summaryIds.has(id)) return;
-    change(() => {
-      t.manual = !t.manual;
-      if (t.manual) t.constraint = null;
-    });
-    toast(t.manual ? 'Manually scheduled — predecessors will no longer move this task' : 'Auto scheduled — driven by predecessors', 'info');
-  }
   function setManualTasks(ids, manual) {
     if (!project) return;
-    const targets = (ids || []).map(findTask).filter(t => t && !derived.summaryIds.has(t.id));
+    const man = !!manual;
+    const targets = (ids || []).map(findTask).filter(t => t && !derived.summaryIds.has(t.id) && !!t.manual !== man);
     if (!targets.length) return;
     change(() => {
       for (const t of targets) {
-        t.manual = !!manual;
+        t.manual = man;
         if (t.manual) t.constraint = null;
       }
     });
-    toast(manual ? 'Selected tasks are manually scheduled' : 'Selected tasks are auto scheduled', 'info');
+    toast(man ? 'Selected tasks are manually scheduled' : 'Selected tasks are auto scheduled', 'info');
   }
 
   function clearConstraint(id) {
@@ -2418,6 +2386,28 @@
         { label: 'Add Predecessor…', icon: 'plus', disabled: isSum, action: () => openDetailsModal(t.id, { focusPreds: true }) },
         { label: 'Unlink All Predecessors', icon: 'unlink', disabled: isSum || !t.preds.length, action: () => unlinkAll(t.id) },
       ];
+      const leafTargetIds = targetIds.filter(id => !a.summaryIds.has(id));
+      if (targetIds.length > 1) {
+        items.push({ separator: true });
+        items.push({
+          label: `Batch Edit (${targetIds.length})`,
+          icon: 'settings',
+          disabled: !leafTargetIds.length,
+          submenu: [
+            { label: 'Set Progress: 0%', icon: 'check', action: () => setPercentTasks(leafTargetIds, 0) },
+            { label: 'Set Progress: 25%', icon: 'check', action: () => setPercentTasks(leafTargetIds, 25) },
+            { label: 'Set Progress: 50%', icon: 'check', action: () => setPercentTasks(leafTargetIds, 50) },
+            { label: 'Set Progress: 75%', icon: 'check', action: () => setPercentTasks(leafTargetIds, 75) },
+            { label: 'Set Progress: 100%', icon: 'check', action: () => setPercentTasks(leafTargetIds, 100) },
+            { separator: true },
+            { label: 'Mark as Milestone', icon: 'diamond', action: () => setMilestoneTasks(leafTargetIds, true) },
+            { label: 'Convert to Regular Task', icon: 'layout', action: () => setMilestoneTasks(leafTargetIds, false) },
+            { separator: true },
+            { label: 'Manual Schedule', icon: 'lock', action: () => setManualTasks(leafTargetIds, true) },
+            { label: 'Auto Schedule', icon: 'unlock', action: () => setManualTasks(leafTargetIds, false) },
+          ],
+        });
+      }
       if (isSum) {
         items.push({ separator: true });
         items.push({
@@ -2652,7 +2642,7 @@
               <input id="dDur" type="number" min="0" step="any" value="${escAttr(durationParts(t.dur, project.ui.durationUnit || 'd').num)}" ${isSum || isMs0 ? 'disabled' : ''} autocomplete="off">
               <span class="unit-pill" id="dDurUnit">${esc(project.ui.durationUnit || 'd')}</span>
             </div>
-            <span class="inline-note">${isSum ? 'Rolled up from subtasks.' : 'Number is in the selected unit (' + (project.ui.durationUnit === 'w' ? 'weeks: 1w = 5 working days' : project.ui.durationUnit === 'm' ? 'months: 1m = 20 working days' : 'working days') + '). 0 = milestone.'}</span>
+            <span class="inline-note">${isSum ? 'Rolled up from subtasks.' : (() => { const f = durationFactors(); return 'Number is in the selected unit (' + (project.ui.durationUnit === 'w' ? `weeks: 1w = ${f.w} working days` : project.ui.durationUnit === 'm' ? `months: 1m = ${f.m} working days` : 'working days') + '). 0 = milestone.'; })()}</span>
           </label>
           <div class="field"><span>% Complete</span>
             <div class="slider-row">
@@ -2789,6 +2779,7 @@
           const pid = sel ? sel.value : null;
           if (!pid || !findTask(pid)) return;
           if (draft.preds.some(pr => pr.id === pid)) { toast('That task is already a predecessor', 'info'); return; }
+          if (createsCycle(pid, taskId)) { toast('That dependency would create a cycle', 'err'); return; }
           const type = predAddEl.querySelector('#dPredType').value;
           const lag = clamp(Math.trunc(Number(predAddEl.querySelector('#dPredLag').value) || 0), -365, 365);
           draft.preds.push({ id: pid, type, lag });
@@ -2890,8 +2881,10 @@
         const validIds = new Set(project.tasks.map(x => x.id));
         const preds = [];
         const seen = new Set();
+        let skippedCycle = 0;
         for (const p of draft.preds) {
           if (!validIds.has(p.id) || p.id === task.id || seen.has(p.id)) continue;
+          if (createsCycle(p.id, task.id)) { skippedCycle += 1; continue; }
           seen.add(p.id);
           preds.push({
             id: p.id,
@@ -2899,6 +2892,7 @@
             lag: clamp(Math.trunc(Number(p.lag) || 0), -365, 365),
           });
         }
+        if (skippedCycle) toast('Skipped cyclic predecessor(s)', 'err');
 
         pushUndo();
         if (nm) task.name = nm.slice(0, 300);
@@ -3330,11 +3324,12 @@
       };
       tasks.push(t);
     }
+    normalizeLevels(tasks);
     for (let i = 0; i < tasks.length; i++) {
       const t = tasks[i];
       const txt = String(t._predText || '').trim();
       if (txt) {
-        const re = /(\d+)\s*(FS|SS|FF|SF)?\s*([+-]?\s*\d+)?/gi;
+        const re = /(\d+)\s*(FS|SS|FF|SF)?\s*([+-]\s*\d+)?/gi;
         const seen = new Set();
         let m;
         while ((m = re.exec(txt))) {
@@ -3344,28 +3339,13 @@
           if (seen.has(pid)) continue;
           seen.add(pid);
           const lag = m[3] ? parseInt(m[3].replace(/\s+/g, ''), 10) : 0;
-          if (createsCycleForList(tasks, pid, t.id)) continue;
+          if (JG.wouldCreateCycle(tasks, pid, t.id)) continue;
           t.preds.push({ id: pid, type: (m[2] || 'FS').toUpperCase(), lag: clamp(Number.isFinite(lag) ? lag : 0, -365, 365) });
         }
       }
       delete t._predText;
     }
     return { headers: parsed.headers, fieldMap: fieldMap, tasks: tasks };
-  }
-  function createsCycleForList(tasks, predId, taskId) {
-    const byId = new Map(tasks.map(t => [t.id, t]));
-    const seen = new Set();
-    const stack = [taskId];
-    while (stack.length) {
-      const cur = stack.pop();
-      if (cur === predId) return true;
-      if (seen.has(cur)) continue;
-      seen.add(cur);
-      const t = byId.get(cur);
-      if (!t) continue;
-      for (const p of (t.preds || [])) stack.push(p.id);
-    }
-    return false;
   }
   function applyImportedTasks(tasks, mode) {
     if (!project || !Array.isArray(tasks) || !tasks.length) return;
@@ -3494,7 +3474,7 @@
                 <li><b>Predecessors</b> — edit in the table (e.g. <code>2FS+1, 3SS</code>) or in Task Details; click a dependency arrow to edit its type/lag or delete it; drag the circle at the end of a bar onto another task to link them</li>
                 <li><b>Baseline &amp; variance</b> — save/clear a baseline in Project Settings (gear icon); baseline bars appear under tasks, and Baseline/Variance columns are available from the Columns menu</li>
                 <li><b>Status date</b> — set it in Project Settings to highlight overdue tasks (before the status date and not complete)</li>
-                <li><b>Durations</b> — click a duration to select its number, then type a value in the unit shown beside the cell; pick the unit (d / w / m) in the toolbar (1w = 5d, 1m = 20d)</li>
+                <li><b>Durations</b> — click a duration to select its number, then type a value in the unit shown beside the cell; pick the unit (d / w / m) in the toolbar (${(() => { const f = durationFactors(); return `1w = ${f.w}d, 1m = ${f.m}d`; })()})</li>
                 <li><b>Modern arrows</b> — dependency lines use smooth curves and chevrons</li>
               </ul>
               <h4>Files, export & projects</h4>
@@ -3521,10 +3501,6 @@
   }
 
   // ---------- rendering: table ----------
-
-  function targetSummary(t) {
-    return !!(derived && derived.summaryIds.has(t.id));
-  }
 
   function dependencyChainIds(seedIds) {
     const chain = new Set();
@@ -3582,18 +3558,28 @@
     applyColWidths();
 
     if (!drows.length) {
-      tableRows.innerHTML = `<div class="table-empty">
-        ${icon('layout', 30)}
-        <div>No tasks yet.</div>
-        <div class="table-empty-sub">Click <b>Add Task</b> in the toolbar (or press <kbd>Insert</kbd>) to start your schedule. Right-click any task for all task actions.</div>
-        <div class="table-empty-sub">Set predecessors like <code>2FS+1</code> or right-click the header row to add columns.</div>
-      </div>`;
+      if (filterActive()) {
+        tableRows.innerHTML = `<div class="table-empty">
+          ${icon('filter', 30)}
+          <div>No tasks match the current search or filter.</div>
+          <div class="table-empty-sub">Adjust your search or filter selections to see tasks again.</div>
+          <button type="button" class="btn small" data-action="clear-filters" style="margin-top:6px">Clear filters</button>
+        </div>`;
+      } else {
+        tableRows.innerHTML = `<div class="table-empty">
+          ${icon('layout', 30)}
+          <div>No tasks yet.</div>
+          <div class="table-empty-sub">Click <b>Add Task</b> in the toolbar (or press <kbd>Insert</kbd>) to start your schedule. Right-click any task for all task actions.</div>
+          <div class="table-empty-sub">Set predecessors like <code>2FS+1</code> or right-click the header row to add columns.</div>
+        </div>`;
+      }
       return;
     }
 
     const cpOn = !!project.ui.criticalPath;
     const rowNo = new Map(project.tasks.map((t, i) => [t.id, i + 1]));
     const chainIds = selectionChainIds();
+    const factors = durationFactors();
 
     tableRows.innerHTML = drows.map(item => {
       if (item.type === 'group') {
@@ -3622,7 +3608,7 @@
           case 'dur': {
             const unit = project.ui.durationUnit || 'd';
             const dp = durationParts(t.dur, unit);
-            const unitTitle = unit === 'd' ? 'working days' : unit === 'w' ? 'weeks (1w = 5 working days)' : 'months (1m = 20 working days)';
+            const unitTitle = unit === 'd' ? 'working days' : unit === 'w' ? `weeks (1w = ${factors.w} working days)` : `months (1m = ${factors.m} working days)`;
             return isSum
               ? `<div class="cell c-dur"><span class="ro" title="Rolled up from subtasks">${esc(dp.num)}</span><span class="unit dur-unit" title="Unit: ${escAttr(unitTitle)}">${esc(dp.unit)}</span></div>`
               : `<div class="cell c-dur"><input class="cell-input num dur-input" type="text" inputmode="decimal" data-field="dur" value="${escAttr(dp.num)}" title="Duration in ${escAttr(unitTitle)} — the unit is shown next to the field" autocomplete="off" spellcheck="false"><span class="unit dur-unit" title="Unit: ${escAttr(unitTitle)}">${esc(dp.unit)}</span></div>`;
@@ -6234,6 +6220,15 @@
       if (row && row.dataset.id && !selectedIds.has(row.dataset.id)) setSelected(row.dataset.id);
     });
     tableRows.addEventListener('click', ev => {
+      const clearBtn = ev.target.closest('[data-action="clear-filters"]');
+      if (clearBtn) {
+        taskSearch = '';
+        taskFilter = 'all';
+        taskPhase = '';
+        if (taskSearchInput) taskSearchInput.value = '';
+        renderAll();
+        return;
+      }
       const caret = ev.target.closest('[data-action="toggle-collapse"]');
       if (!caret) return;
       const row = caret.closest('.trow');
@@ -6409,7 +6404,7 @@
       const inTable = !!(ev.target && ev.target.closest && ev.target.closest('#tableRows'));
       if (!inTable) pendingFocus = null;
       const tgt = ev.target;
-      const keep = !!(tgt && tgt.closest && tgt.closest('.trow, .chart-row, #contextMenu, #modalRoot, #toastsRoot, button, input, select, textarea, a, label, .th, .splitter'));
+      const keep = !!(tgt && tgt.closest && tgt.closest('.trow, .chart-row, #contextMenu, #modalRoot, #toasts, button, input, select, textarea, a, label, .th, .splitter'));
       if (project && !keep && selectedIds.size) {
         selectOnly(null);
         applySelectionUI();
