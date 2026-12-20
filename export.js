@@ -24,42 +24,301 @@
     return String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   }
 
-  // ---------- dependency arrow geometry (shared by screen + canvas + svg) ----------
+  // ---------- dependency link geometry (obstacle-avoiding orthogonal + modern dot, shared by screen + canvas + svg) ----------
 
-  function linkGeometry(a, b, type) {
-    const sourceStart = type === 'SS' || type === 'SF';
-    const targetStart = type === 'FS' || type === 'SS';
+  function mergeIntervals(intervals) {
+    if (!intervals.length) return [];
+    intervals.sort((p, q) => p[0] - q[0]);
+    const out = [intervals[0].slice()];
+    for (let i = 1; i < intervals.length; i++) {
+      const cur = intervals[i];
+      const last = out[out.length - 1];
+      if (cur[0] <= last[1]) {
+        if (cur[1] > last[1]) last[1] = cur[1];
+      } else {
+        out.push(cur.slice());
+      }
+    }
+    return out;
+  }
+
+  function simplifyOrthoPoints(rawPts) {
+    const out = [];
+    for (const pt of rawPts) {
+      if (!out.length) { out.push({ x: pt.x, y: pt.y }); continue; }
+      const prev = out[out.length - 1];
+      if (Math.abs(pt.x - prev.x) < 0.05 && Math.abs(pt.y - prev.y) < 0.05) continue;
+      if (out.length >= 2) {
+        const p2 = out[out.length - 2];
+        const sameX = Math.abs(p2.x - prev.x) < 0.05 && Math.abs(prev.x - pt.x) < 0.05;
+        const sameY = Math.abs(p2.y - prev.y) < 0.05 && Math.abs(prev.y - pt.y) < 0.05;
+        if (sameX || sameY) {
+          out[out.length - 1] = { x: pt.x, y: pt.y };
+          continue;
+        }
+      }
+      out.push({ x: pt.x, y: pt.y });
+    }
+    return out;
+  }
+
+  function computeLabelAnchor(pts) {
+    if (!pts || pts.length < 2) return { x: 0, y: 0 };
+    // Prefer the longest interior horizontal gutter segment when present
+    let bestH = null, bestHLen = 0;
+    for (let i = 1; i < pts.length - 2; i++) {
+      const p0 = pts[i], p1 = pts[i + 1];
+      if (Math.abs(p0.y - p1.y) < 0.1) {
+        const len = Math.abs(p1.x - p0.x);
+        if (len > bestHLen) { bestHLen = len; bestH = { x: (p0.x + p1.x) / 2, y: p0.y - 4 }; }
+      }
+    }
+    if (bestH && bestHLen >= 22) return bestH;
+
+    // Otherwise use the midpoint along the total polyline arc length
+    let total = 0;
+    const lens = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+      lens.push(l);
+      total += l;
+    }
+    let acc = 0, half = total / 2;
+    for (let i = 0; i < lens.length; i++) {
+      if (acc + lens[i] >= half && lens[i] > 0) {
+        const t = (half - acc) / lens[i];
+        return {
+          x: pts[i].x + (pts[i + 1].x - pts[i].x) * t,
+          y: pts[i].y + (pts[i + 1].y - pts[i].y) * t - 4,
+        };
+      }
+      acc += lens[i];
+    }
+    return { x: (pts[0].x + pts[pts.length - 1].x) / 2, y: (pts[0].y + pts[pts.length - 1].y) / 2 - 4 };
+  }
+
+  function linkGeometry(a, b, type, opts) {
+    const o = opts || {};
+    const t = (type === 'SS' || type === 'FF' || type === 'SF') ? type : 'FS';
+    const sourceStart = t === 'SS' || t === 'SF';
+    const targetStart = t === 'FS' || t === 'SS';
+    const dir1 = sourceStart ? -1 : 1;
+    const dir2 = targetStart ? -1 : 1;
+
+    const stub = typeof o.stub === 'number' ? o.stub : 12;
+    const pad = typeof o.pad === 'number' ? o.pad : 8;
+    const dotGap = typeof o.dotGap === 'number' ? o.dotGap : 3.5;
+    const radius = typeof o.radius === 'number' ? o.radius : 6;
+    const inferredRowH = (typeof a.row === 'number' && typeof b.row === 'number' && a.row !== b.row)
+      ? Math.abs(b.y - a.y) / Math.abs(b.row - a.row)
+      : 36;
+    const rowH = typeof o.rowH === 'number' && o.rowH > 0 ? o.rowH : inferredRowH;
+
     const x1 = sourceStart ? a.left : a.right;
     const y1 = a.y;
-    const x2 = targetStart ? b.left : b.right;
+    const edgeX2 = targetStart ? b.left : b.right;
     const y2 = b.y;
-    const bend = clamp(Math.max(Math.abs(x2 - x1) * 0.5, Math.abs(y2 - y1) * 0.16 + 8), 14, 56);
+    const dotX = edgeX2 + dir2 * dotGap;
+    const dotY = y2;
+
+    const exitX = x1 + dir1 * stub;
+    const entryX = edgeX2 + dir2 * stub;
+
+    // Collect horizontal intervals of all intermediate bars strictly between y1 and y2
+    const yMin = Math.min(y1, y2);
+    const yMax = Math.max(y1, y2);
+    const rawBlocked = [];
+    if (o.obstacles && yMax - yMin > 2) {
+      const iter = typeof o.obstacles.values === 'function' ? o.obstacles.values() : o.obstacles;
+      for (const bar of iter) {
+        if (!bar || bar === a || bar === b) continue;
+        if (bar.y > yMin + 1 && bar.y < yMax - 1) {
+          const bl = Math.min(bar.left, bar.right) - pad;
+          const br = Math.max(bar.left, bar.right) + pad;
+          rawBlocked.push([bl, br]);
+        }
+      }
+    }
+    const blocked = mergeIntervals(rawBlocked);
+
+    const isBlocked = x => {
+      for (let i = 0; i < blocked.length; i++) {
+        if (x > blocked[i][0] + 0.01 && x < blocked[i][1] - 0.01) return true;
+      }
+      return false;
+    };
+
+    const nearestClearInRange = (targetX, lo, hi) => {
+      if (lo > hi) return null;
+      const t0 = clamp(targetX, lo, hi);
+      if (!isBlocked(t0)) return t0;
+      let best = null, bestDist = Infinity;
+      const tryX = x => {
+        if (!Number.isFinite(x) || x < lo - 0.01 || x > hi + 0.01) return;
+        const cx = clamp(x, lo, hi);
+        if (isBlocked(cx)) return;
+        const d = Math.abs(cx - targetX);
+        if (d < bestDist) { bestDist = d; best = cx; }
+      };
+      for (let i = 0; i < blocked.length; i++) {
+        tryX(blocked[i][0]);
+        tryX(blocked[i][1]);
+      }
+      if (Number.isFinite(lo)) tryX(lo);
+      if (Number.isFinite(hi)) tryX(hi);
+      return best;
+    };
+
+    const bestDetourX = () => {
+      let best = null, bestCost = Infinity;
+      const tryX = x => {
+        if (!Number.isFinite(x) || isBlocked(x)) return;
+        const cost = Math.abs(x - exitX) + Math.abs(x - entryX) + Math.abs(x - entryX) * 0.001;
+        if (cost < bestCost) { bestCost = cost; best = x; }
+      };
+      tryX(entryX);
+      tryX(exitX);
+      for (let i = 0; i < blocked.length; i++) {
+        tryX(blocked[i][0]);
+        tryX(blocked[i][1]);
+      }
+      return best !== null ? best : entryX;
+    };
+
+    let rawPts;
+    if (Math.abs(y2 - y1) < 1) {
+      const gy = y1 - rowH / 2;
+      rawPts = [
+        { x: x1, y: y1 },
+        { x: exitX, y: y1 },
+        { x: exitX, y: gy },
+        { x: entryX, y: gy },
+        { x: entryX, y: y2 },
+        { x: dotX, y: dotY },
+      ];
+    } else {
+      const dy = y2 > y1 ? 1 : -1;
+      const halfRow = Math.min(rowH / 2, Math.abs(y2 - y1) / 2);
+      const gutter1 = y1 + dy * halfRow;
+      const gutter2 = y2 - dy * halfRow;
+
+      // Route 1: Direct 3-segment Z-route when a single vertical channel clears both bars & intermediate bars
+      let directVx = null;
+      if (dir1 === 1 && dir2 === -1 && exitX <= entryX) {
+        directVx = nearestClearInRange(exitX, exitX, entryX);
+      } else if (dir1 === -1 && dir2 === 1 && entryX <= exitX) {
+        directVx = nearestClearInRange(entryX, entryX, exitX);
+      } else if (dir1 === -1 && dir2 === -1) {
+        const hi = Math.min(exitX, entryX);
+        directVx = nearestClearInRange(hi, -Infinity, hi);
+      } else if (dir1 === 1 && dir2 === 1) {
+        const lo = Math.max(exitX, entryX);
+        directVx = nearestClearInRange(lo, lo, Infinity);
+      }
+
+      if (directVx !== null) {
+        rawPts = [
+          { x: x1, y: y1 },
+          { x: directVx, y: y1 },
+          { x: directVx, y: y2 },
+          { x: dotX, y: dotY },
+        ];
+      } else if (Math.abs(gutter2 - gutter1) < 1) {
+        // Adjacent rows: single gutter between row a and row b (guaranteed bar-free)
+        rawPts = [
+          { x: x1, y: y1 },
+          { x: exitX, y: y1 },
+          { x: exitX, y: gutter1 },
+          { x: entryX, y: gutter1 },
+          { x: entryX, y: y2 },
+          { x: dotX, y: dotY },
+        ];
+      } else {
+        // Non-adjacent rows with obstacle-avoiding vertical channel vx
+        const vx = bestDetourX();
+        const skipTop = (dir1 > 0 && vx >= exitX - 0.01) || (dir1 < 0 && vx <= exitX + 0.01);
+        const skipBot = (dir2 < 0 && vx <= entryX + 0.01) || (dir2 > 0 && vx >= entryX - 0.01);
+        rawPts = [{ x: x1, y: y1 }];
+        if (skipTop) {
+          rawPts.push({ x: vx, y: y1 });
+        } else {
+          rawPts.push({ x: exitX, y: y1 });
+          rawPts.push({ x: exitX, y: gutter1 });
+          rawPts.push({ x: vx, y: gutter1 });
+        }
+        if (skipBot) {
+          rawPts.push({ x: vx, y: y2 });
+        } else {
+          rawPts.push({ x: vx, y: gutter2 });
+          rawPts.push({ x: entryX, y: gutter2 });
+          rawPts.push({ x: entryX, y: y2 });
+        }
+        rawPts.push({ x: dotX, y: dotY });
+      }
+    }
+
+    const points = simplifyOrthoPoints(rawPts);
+    const label = computeLabelAnchor(points);
     return {
-      x1, y1, x2, y2,
-      c1x: x1 + (sourceStart ? -bend : bend),
-      c2x: x2 + (targetStart ? -bend : bend),
+      x1, y1,
+      x2: dotX, y2: dotY,
+      dotX, dotY,
+      edgeX2,
       targetStart,
+      radius,
+      points,
+      labelX: label.x,
+      labelY: label.y,
     };
   }
 
   function linkPathD(geo) {
-    return `M ${geo.x1.toFixed(1)} ${geo.y1.toFixed(1)} C ${geo.c1x.toFixed(1)} ${geo.y1.toFixed(1)} ${geo.c2x.toFixed(1)} ${geo.y2.toFixed(1)} ${geo.x2.toFixed(1)} ${geo.y2.toFixed(1)}`;
-  }
-
-  function linkChevron(geo, size) {
-    const sx = size || 5.5;
-    const sy = sx * 0.62;
-    const x = geo.x2, y = geo.y2;
-    if (geo.targetStart) {
-      return `M ${(x - sx).toFixed(1)} ${(y - sy).toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)} L ${(x - sx).toFixed(1)} ${(y + sy).toFixed(1)}`;
+    const pts = geo && geo.points;
+    if (!pts || pts.length < 2) return '';
+    const cornerR = typeof geo.radius === 'number' ? geo.radius : 6;
+    const parts = [`M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+      const dx1 = cur.x - prev.x, dy1 = cur.y - prev.y;
+      const dx2 = next.x - cur.x, dy2 = next.y - cur.y;
+      const len1 = Math.hypot(dx1, dy1), len2 = Math.hypot(dx2, dy2);
+      const r = Math.min(cornerR, len1 / 2, len2 / 2);
+      if (r <= 0.1) {
+        parts.push(`L ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}`);
+        continue;
+      }
+      const ax = cur.x - (dx1 / len1) * r, ay = cur.y - (dy1 / len1) * r;
+      const bx = cur.x + (dx2 / len2) * r, by = cur.y + (dy2 / len2) * r;
+      parts.push(`L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${cur.x.toFixed(1)} ${cur.y.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`);
     }
-    return `M ${(x + sx).toFixed(1)} ${(y - sy).toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)} L ${(x + sx).toFixed(1)} ${(y + sy).toFixed(1)}`;
+    const last = pts[pts.length - 1];
+    parts.push(`L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`);
+    return parts.join(' ');
   }
 
   function traceLinkPath(ctx, geo) {
+    const pts = geo && geo.points;
+    if (!pts || pts.length < 2) return;
+    const cornerR = typeof geo.radius === 'number' ? geo.radius : 6;
     ctx.beginPath();
-    ctx.moveTo(geo.x1, geo.y1);
-    ctx.bezierCurveTo(geo.c1x, geo.y1, geo.c2x, geo.y2, geo.x2, geo.y2);
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+      const dx1 = cur.x - prev.x, dy1 = cur.y - prev.y;
+      const dx2 = next.x - cur.x, dy2 = next.y - cur.y;
+      const len1 = Math.hypot(dx1, dy1), len2 = Math.hypot(dx2, dy2);
+      const r = Math.min(cornerR, len1 / 2, len2 / 2);
+      if (r <= 0.1) {
+        ctx.lineTo(cur.x, cur.y);
+        continue;
+      }
+      const ax = cur.x - (dx1 / len1) * r, ay = cur.y - (dy1 / len1) * r;
+      const bx = cur.x + (dx2 / len2) * r, by = cur.y + (dy2 / len2) * r;
+      ctx.lineTo(ax, ay);
+      ctx.quadraticCurveTo(cur.x, cur.y, bx, by);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
   }
 
   // ---------- color & drawing utilities ----------
@@ -825,11 +1084,11 @@
       const bx1 = chartX + (sDay - rangeStart) * px;
       const bx2 = chartX + (fDay - rangeStart + 1) * px;
       const cy = rowsY + r * rowH + rowH / 2;
-      if (isSum) pos.set(t.id, { y: cy, left: bx1, right: bx2 });
+      if (isSum) pos.set(t.id, { row: r, y: cy, left: bx1, right: bx2 });
       else if (isMs) {
         const cx = bx1 + px / 2;
-        pos.set(t.id, { y: cy, left: cx - 8.5, right: cx + 8.5 });
-      } else pos.set(t.id, { y: cy, left: bx1, right: bx2 });
+        pos.set(t.id, { row: r, y: cy, left: cx - 8.5, right: cx + 8.5 });
+      } else pos.set(t.id, { row: r, y: cy, left: bx1, right: bx2 });
     }
 
     // dependency links + lag labels
@@ -837,38 +1096,38 @@
     ctx.beginPath(); ctx.rect(chartX, rowsY, tlW, rows * rowH); ctx.clip();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    const linkOpts = { rowH, obstacles: pos };
     for (const item of rowsList) {
       if (item.type !== 'task') continue;
       const t = item.task;
       for (const p of (t.preds || [])) {
         const a = pos.get(p.id), b = pos.get(t.id);
         if (!a || !b) continue;
-        const geo = linkGeometry(a, b, p.type);
+        const geo = linkGeometry(a, b, p.type, linkOpts);
         const critLink = cpOn && !!(derived.info.get(p.id) || {}).critical && !!(derived.info.get(t.id) || {}).critical;
+        const linkColor = critLink ? C.crit : C.link;
         ctx.globalAlpha = (cpOn && !critLink) ? 0.32 : 0.9;
-        ctx.strokeStyle = critLink ? C.crit : C.link;
+        ctx.strokeStyle = linkColor;
         ctx.lineWidth = critLink ? 1.65 : 1.35;
         traceLinkPath(ctx, geo);
         ctx.stroke();
-        const aSize = 5, bSize = aSize * 0.62;
+
+        // modern dot termination (halo + crisp dot)
+        const dotR = critLink ? 3.5 : 3.2;
         ctx.beginPath();
-        if (geo.targetStart) {
-          ctx.moveTo(geo.x2 - aSize, geo.y2 - bSize);
-          ctx.lineTo(geo.x2, geo.y2);
-          ctx.lineTo(geo.x2 - aSize, geo.y2 + bSize);
-        } else {
-          ctx.moveTo(geo.x2 + aSize, geo.y2 - bSize);
-          ctx.lineTo(geo.x2, geo.y2);
-          ctx.lineTo(geo.x2 + aSize, geo.y2 + bSize);
-        }
-        ctx.lineWidth = critLink ? 1.9 : 1.7;
-        ctx.stroke();
+        ctx.arc(geo.dotX, geo.dotY, dotR + 1.2, 0, Math.PI * 2);
+        ctx.fillStyle = C.chartBg;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(geo.dotX, geo.dotY, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = linkColor;
+        ctx.fill();
 
         // lag label parity
         const lagLabel = (p.type !== 'FS' || p.lag) ? `${p.type}${p.lag ? (p.lag > 0 ? '+' : '') + p.lag : ''}` : '';
         if (lagLabel) {
-          const mx = (geo.x1 + 3 * geo.c1x + 3 * geo.c2x + geo.x2) / 8;
-          const my = (geo.y1 + geo.y2) / 2 - 4;
+          const mx = geo.labelX;
+          const my = geo.labelY;
           ctx.save();
           ctx.font = `700 8.5px ${fontFam}`;
           ctx.textAlign = 'center';
@@ -1300,10 +1559,11 @@
       const sDay = sd === null ? taskMin : sd, fDay = fd === null ? sDay : fd;
       const bx1 = chartX + (sDay - rangeStart) * px, bx2 = chartX + (fDay - rangeStart + 1) * px;
       const cy = rowsY + r * rowH + rowH / 2;
-      if (isMs) { const cx = bx1 + px / 2; pos.set(t.id, { y: cy, left: cx - 8.5, right: cx + 8.5 }); }
-      else pos.set(t.id, { y: cy, left: bx1, right: bx2 });
+      if (isMs) { const cx = bx1 + px / 2; pos.set(t.id, { row: r, y: cy, left: cx - 8.5, right: cx + 8.5 }); }
+      else pos.set(t.id, { row: r, y: cy, left: bx1, right: bx2 });
     }
 
+    const linkOpts = { rowH, obstacles: pos };
     parts.push(`<g clip-path="url(#chartClip)">`);
     for (const item of rowsList) {
       if (item.type !== 'task') continue;
@@ -1311,16 +1571,17 @@
       for (const p of (t.preds || [])) {
         const a = pos.get(p.id), b = pos.get(t.id);
         if (!a || !b) continue;
-        const geo = linkGeometry(a, b, p.type);
+        const geo = linkGeometry(a, b, p.type, linkOpts);
         const critLink = cpOn && !!(derived.info.get(p.id) || {}).critical && !!(derived.info.get(t.id) || {}).critical;
         const stroke = critLink ? C.crit : C.link;
         const op = (cpOn && !critLink) ? '0.32' : '0.9';
-        parts.push(`<path d="${linkPathD(geo)}" fill="none" stroke="${escXml(stroke)}" stroke-width="${critLink ? 1.65 : 1.35}" opacity="${op}"/>`);
-        parts.push(`<path d="${linkChevron(geo, 5)}" fill="none" stroke="${escXml(stroke)}" stroke-width="${critLink ? 1.9 : 1.7}" opacity="${op}"/>`);
+        const dotR = critLink ? 3.5 : 3.2;
+        parts.push(`<path d="${linkPathD(geo)}" fill="none" stroke="${escXml(stroke)}" stroke-width="${critLink ? 1.65 : 1.35}" stroke-linejoin="round" stroke-linecap="round" opacity="${op}"/>`);
+        parts.push(`<circle cx="${geo.dotX.toFixed(1)}" cy="${geo.dotY.toFixed(1)}" r="${dotR}" fill="${escXml(stroke)}" stroke="${escXml(C.chartBg)}" stroke-width="1.5" opacity="${op}"/>`);
         const lagLabel = (p.type !== 'FS' || p.lag) ? `${p.type}${p.lag ? (p.lag > 0 ? '+' : '') + p.lag : ''}` : '';
         if (lagLabel) {
-          const mx = (geo.x1 + 3 * geo.c1x + 3 * geo.c2x + geo.x2) / 8;
-          const my = (geo.y1 + geo.y2) / 2 - 4;
+          const mx = geo.labelX;
+          const my = geo.labelY;
           parts.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${escXml(critLink ? C.crit : C.muted)}" stroke="${escXml(C.chartBg)}" stroke-width="3" paint-order="stroke">${escXml(lagLabel)}</text>`);
         }
       }
@@ -1905,7 +2166,7 @@
   const api = {
     PAGE_FORMATS,
     cssVar,
-    linkGeometry, linkPathD, linkChevron, traceLinkPath,
+    linkGeometry, linkPathD, traceLinkPath,
     getCanvasColors,
     buildPdf, buildPdfMultiPage,
     computeMultiPageSlices,

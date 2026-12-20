@@ -110,5 +110,51 @@ test('makeTemplateProject builds all built-in templates with valid predecessor I
   }
 });
 
-if (process.exitCode) console.error('\nSome tests failed.');
-else console.log(`\nAll ${passed} tests passed.`);
+test('fileMeta persists remembered file metadata and cleans up on project delete', () => {
+  const st = makeFakeStore();
+  const p = ST.makeSampleProject('Local Proj', '2027-01-04', st);
+  st.set(ST.STORAGE.project(p.id), JSON.stringify(p));
+  st.set(ST.STORAGE.index, JSON.stringify([{ id: p.id, name: p.name, updatedAt: p.updatedAt, taskCount: p.tasks.length }]));
+
+  assert.strictEqual(ST.getFileMeta(p.id, st), null);
+  const saved = ST.setFileMeta(p.id, { name: 'Local_Proj.jgantt.json', savedAt: '2027-01-05T10:00:00.000Z', autoSave: true, hasHandle: true }, st);
+  assert.strictEqual(saved.name, 'Local_Proj.jgantt.json');
+  assert.strictEqual(saved.autoSave, true);
+  assert.strictEqual(saved.hasHandle, true);
+
+  // Patch preserves prior fields
+  const patched = ST.setFileMeta(p.id, { autoSave: false }, st);
+  assert.strictEqual(patched.name, 'Local_Proj.jgantt.json');
+  assert.strictEqual(patched.autoSave, false);
+  assert.strictEqual(ST.loadAllFileMeta(st)[p.id].name, 'Local_Proj.jgantt.json');
+
+  // Deleting project removes fileMeta
+  ST.deleteProjectFromStorage(p.id, st);
+  assert.strictEqual(ST.getFileMeta(p.id, st), null);
+});
+
+(async () => {
+  try {
+    const fakeHandle = {
+      name: 'remembered.jgantt.json',
+      queryPermission: async () => 'prompt',
+      requestPermission: async () => 'granted',
+    };
+    await ST.saveFileHandle('proj_handle_1', fakeHandle);
+    const got = await ST.getFileHandle('proj_handle_1');
+    assert.strictEqual(got, fakeHandle);
+    assert.strictEqual(await ST.getLastFileHandle(), fakeHandle);
+    assert.strictEqual(await ST.verifyHandlePermission(got, 'readwrite', false), 'prompt');
+    assert.strictEqual(await ST.verifyHandlePermission(got, 'readwrite', true), 'granted');
+    await ST.deleteFileHandle('proj_handle_1');
+    assert.strictEqual(await ST.getFileHandle('proj_handle_1'), null);
+    passed++;
+    console.log('ok  - file handle cache stores, queries permissions, remembers last handle, and deletes cleanly');
+  } catch (err) {
+    console.error('FAIL - file handle cache');
+    console.error(err.stack || err.message);
+    process.exitCode = 1;
+  }
+  if (process.exitCode) console.error('\nSome tests failed.');
+  else console.log(`\nAll ${passed} tests passed.`);
+})();

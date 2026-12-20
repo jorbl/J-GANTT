@@ -23,12 +23,18 @@
         <input id="projectName" class="proj-name" maxlength="120" placeholder="Project name" aria-label="Project name" spellcheck="false" autocomplete="off">
       </div>
 
+      <button class="file-chip" id="btnFileStatus" type="button" hidden title="Local file location &amp; save options" aria-label="Local file options">
+        <span class="file-dot" aria-hidden="true"></span>
+        <span class="file-chip-name" id="fileChipName"></span>
+      </button>
+
       <div class="top-actions">
         <button class="icon-btn" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo"><span class="ico" data-icon="undo"></span></button>
         <button class="icon-btn" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo"><span class="ico" data-icon="redo"></span></button>
         <span class="tb-sep"></span>
-        <button class="icon-btn" id="btnSaveJson" title="Save project as JSON (Ctrl+S)" aria-label="Save project as JSON"><span class="ico" data-icon="download"></span></button>
-        <button class="icon-btn" id="btnLoadJson" title="Load project from JSON" aria-label="Load project from JSON"><span class="ico" data-icon="upload"></span></button>
+        <button class="icon-btn" id="btnSaveJson" title="Save project locally (Ctrl+S)" aria-label="Save project locally"><span class="ico" data-icon="save"></span></button>
+        <button class="icon-btn" id="btnSaveAs" title="Save project as… (Ctrl+Shift+S)" aria-label="Save project as"><span class="ico" data-icon="download"></span></button>
+        <button class="icon-btn" id="btnLoadJson" title="Open local project file (Ctrl+O)" aria-label="Open local project file"><span class="ico" data-icon="upload"></span></button>
         <button class="icon-btn" id="btnExport" title="Export Gantt as JPG, PDF or SVG" aria-label="Export Gantt"><span class="ico" data-icon="image"></span></button>
         <button class="icon-btn" id="btnData" title="CSV / TSV import-export and copy-paste" aria-label="CSV / TSV data"><span class="ico" data-icon="table"></span></button>
         <button class="icon-btn" id="btnSettings" title="Project settings — calendar, baseline, localization, history, templates" aria-label="Project settings"><span class="ico" data-icon="settings"></span></button>
@@ -173,8 +179,8 @@
               <span class="ico" data-icon="layout"></span><span>Try Sample Project</span>
             </button>
           </div>
-          <button class="btn ghost lg" id="welcomeImportBtn" title="Open a previously exported .jgantt.json file">
-            <span class="ico" data-icon="upload"></span><span>Load Project from JSON…</span>
+          <button class="btn ghost lg" id="welcomeImportBtn" title="Open a local .jgantt.json file and remember its location">
+            <span class="ico" data-icon="upload"></span><span>Open Local Project File…</span>
           </button>
         </section>
 
@@ -185,7 +191,7 @@
       </div>
 
       <div class="welcome-foot">
-        Projects auto-save in this browser and can be exported / imported as JSON. Inside the planner, right-click tasks and the column header row for menus.
+        Projects auto-save in this browser and can be saved locally on your computer with their file location remembered across sessions. Inside the planner, right-click tasks and the column header row for menus.
       </div>
     </div>
   </div>

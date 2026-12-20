@@ -120,6 +120,7 @@
     defaults: 'jgantt.v1.defaults',
     theme: 'jgantt.v1.theme',
     uiScale: 'jgantt.v1.uiScale',
+    fileMeta: 'jgantt.v1.fileMeta',
   };
 
   const HISTORY_MIN_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes between automatic snapshots
@@ -573,6 +574,186 @@
     } catch (e) { return false; }
   }
 
+  // ---------- local file persistence (File System Access API + IndexedDB) ----------
+
+  const FILE_DB_NAME = 'jgantt-local-files';
+  const FILE_DB_VERSION = 1;
+  const FILE_STORE_NAME = 'handles';
+  const LAST_HANDLE_KEY = '__last_handle__';
+  const memFileHandles = new Map();
+  let fileDbPromise = null;
+
+  function supportsFileSystemAccess() {
+    try { return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function'; }
+    catch (e) { return false; }
+  }
+
+  function supportsOpenFilePicker() {
+    try { return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function'; }
+    catch (e) { return false; }
+  }
+
+  function loadAllFileMeta(storeArg) {
+    const st = storeArg || defaultStore;
+    try {
+      const raw = st.get(STORAGE.fileMeta);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) { return {}; }
+  }
+
+  function getFileMeta(projectId, storeArg) {
+    if (!projectId) return null;
+    const all = loadAllFileMeta(storeArg);
+    const entry = all[projectId];
+    return (entry && typeof entry === 'object') ? entry : null;
+  }
+
+  function setFileMeta(projectId, patch, storeArg) {
+    if (!projectId || !patch || typeof patch !== 'object') return null;
+    const st = storeArg || defaultStore;
+    const all = loadAllFileMeta(st);
+    const prev = (all[projectId] && typeof all[projectId] === 'object') ? all[projectId] : {};
+    const next = {
+      name: typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim().slice(0, 260) : (prev.name || ''),
+      savedAt: typeof patch.savedAt === 'string' ? patch.savedAt : (prev.savedAt || null),
+      autoSave: typeof patch.autoSave === 'boolean' ? patch.autoSave : !!prev.autoSave,
+      hasHandle: typeof patch.hasHandle === 'boolean' ? patch.hasHandle : !!prev.hasHandle,
+    };
+    all[projectId] = next;
+    st.set(STORAGE.fileMeta, JSON.stringify(all));
+    return next;
+  }
+
+  function deleteFileMeta(projectId, storeArg) {
+    if (!projectId) return false;
+    const st = storeArg || defaultStore;
+    const all = loadAllFileMeta(st);
+    if (!(projectId in all)) return false;
+    delete all[projectId];
+    st.set(STORAGE.fileMeta, JSON.stringify(all));
+    return true;
+  }
+
+  function openFileHandleDb() {
+    if (fileDbPromise) return fileDbPromise;
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    fileDbPromise = new Promise(resolve => {
+      try {
+        const req = indexedDB.open(FILE_DB_NAME, FILE_DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(FILE_STORE_NAME)) {
+            db.createObjectStore(FILE_STORE_NAME, { keyPath: 'id' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => { fileDbPromise = null; resolve(null); };
+        req.onblocked = () => { fileDbPromise = null; resolve(null); };
+      } catch (e) {
+        fileDbPromise = null;
+        resolve(null);
+      }
+    });
+    return fileDbPromise;
+  }
+
+  async function idbPutHandle(key, handle) {
+    const db = await openFileHandleDb();
+    if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(FILE_STORE_NAME, 'readwrite');
+        tx.objectStore(FILE_STORE_NAME).put({
+          id: key,
+          handle,
+          name: (handle && typeof handle.name === 'string') ? handle.name : '',
+          updatedAt: new Date().toISOString(),
+        });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  async function idbGetHandle(key) {
+    const db = await openFileHandleDb();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(FILE_STORE_NAME, 'readonly');
+        const req = tx.objectStore(FILE_STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result && req.result.handle ? req.result.handle : null);
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  async function idbDeleteHandle(key) {
+    const db = await openFileHandleDb();
+    if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(FILE_STORE_NAME, 'readwrite');
+        tx.objectStore(FILE_STORE_NAME).delete(key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  async function saveFileHandle(projectId, handle) {
+    if (!projectId || !handle) return false;
+    memFileHandles.set(projectId, handle);
+    memFileHandles.set(LAST_HANDLE_KEY, handle);
+    const ok = await idbPutHandle(projectId, handle);
+    await idbPutHandle(LAST_HANDLE_KEY, handle);
+    return ok || true;
+  }
+
+  async function getFileHandle(projectId) {
+    if (!projectId) return null;
+    if (memFileHandles.has(projectId)) return memFileHandles.get(projectId);
+    const h = await idbGetHandle(projectId);
+    if (h) memFileHandles.set(projectId, h);
+    return h;
+  }
+
+  async function getLastFileHandle() {
+    if (memFileHandles.has(LAST_HANDLE_KEY)) return memFileHandles.get(LAST_HANDLE_KEY);
+    const h = await idbGetHandle(LAST_HANDLE_KEY);
+    if (h) memFileHandles.set(LAST_HANDLE_KEY, h);
+    return h;
+  }
+
+  async function deleteFileHandle(projectId) {
+    if (!projectId) return false;
+    memFileHandles.delete(projectId);
+    return idbDeleteHandle(projectId);
+  }
+
+  async function verifyHandlePermission(handle, mode, requestIfPrompt) {
+    if (!handle) return 'denied';
+    const m = mode === 'read' ? 'read' : 'readwrite';
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        const cur = await handle.queryPermission({ mode: m });
+        if (cur === 'granted') return 'granted';
+        if (!requestIfPrompt) return cur || 'prompt';
+        if (typeof handle.requestPermission === 'function') {
+          const req = await handle.requestPermission({ mode: m });
+          return req || 'denied';
+        }
+        return cur || 'denied';
+      }
+      return 'granted';
+    } catch (e) {
+      return 'denied';
+    }
+  }
+
   function deleteProjectFromStorage(id, storeArg) {
     const st = storeArg || defaultStore;
     const idx = loadIndex(st);
@@ -580,6 +761,8 @@
     st.del(STORAGE.history(id));
     if (st.get(STORAGE.lastProject) === id) st.del(STORAGE.lastProject);
     st.set(STORAGE.index, JSON.stringify(idx.filter(e => e.id !== id)));
+    deleteFileMeta(id, st);
+    if (!storeArg) deleteFileHandle(id).catch(() => {});
     return true;
   }
 
@@ -595,6 +778,10 @@
     makeSampleProject, makeTemplateProject, instantiateUserTemplate,
     loadUserTemplates, saveUserTemplates,
     loadHistory, pushHistorySnapshot, deleteProjectFromStorage,
+    supportsFileSystemAccess, supportsOpenFilePicker,
+    loadAllFileMeta, getFileMeta, setFileMeta, deleteFileMeta,
+    saveFileHandle, getFileHandle, getLastFileHandle, deleteFileHandle,
+    verifyHandlePermission,
   };
 
   root.JGStorage = api;

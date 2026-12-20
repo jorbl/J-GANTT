@@ -22,6 +22,10 @@
     store, loadIndex, sanitizeCalendar, normalizeProject, defaultProjectUi,
     makeSampleProject, makeTemplateProject, instantiateUserTemplate,
     loadUserTemplates, saveUserTemplates, loadHistory, deleteProjectFromStorage,
+    supportsFileSystemAccess, supportsOpenFilePicker,
+    loadAllFileMeta, getFileMeta, setFileMeta, deleteFileMeta,
+    saveFileHandle, getFileHandle, getLastFileHandle, deleteFileHandle,
+    verifyHandlePermission,
   } = ST;
 
   // Active project calendar / localization wrappers (all app date logic goes through these).
@@ -67,9 +71,12 @@
 
   const brandHome = $id('brandHome');
   const projectNameInput = $id('projectName');
+  const btnFileStatus = $id('btnFileStatus');
+  const fileChipName = $id('fileChipName');
   const btnUndo = $id('btnUndo');
   const btnRedo = $id('btnRedo');
   const btnSaveJson = $id('btnSaveJson');
+  const btnSaveAs = $id('btnSaveAs');
   const btnLoadJson = $id('btnLoadJson');
   const btnHome = $id('btnHome');
   const btnTheme = $id('btnTheme');
@@ -173,6 +180,12 @@
   let groupBy = 'none';
   let rowClipboard = [];
   let lastPhaseSig = '';
+  let localFileHandle = null;
+  let localFilePerm = 'none';
+  let localFileDirty = false;
+  let localFileWriteChain = Promise.resolve();
+  let localFileLoadSeq = 0;
+  let lastUsedFileHandle = null;
 
   // ---------- icons ----------
 
@@ -717,10 +730,11 @@
     toast('Baseline cleared', 'info');
   }
 
-  function openProject(raw) {
+  function openProject(raw, opts) {
     let p;
     try { p = normalizeProject(raw); }
     catch (err) { toast((err && err.message) || 'Invalid project', 'err'); return; }
+    const o = opts || {};
 
     project = p;
     store.set(STORAGE.lastProject, p.id);
@@ -739,6 +753,27 @@
     groupBy = 'none';
     lastPhaseSig = '';
 
+    // Restore or attach remembered local file handle state for this project
+    localFileLoadSeq += 1;
+    if (o.fileHandle) {
+      localFileHandle = o.fileHandle;
+      lastUsedFileHandle = o.fileHandle;
+      localFilePerm = 'granted';
+      localFileDirty = !!o.fileDirty;
+    } else {
+      localFileHandle = null;
+      localFilePerm = 'none';
+      const meta = getFileMeta(p.id);
+      if (meta && meta.savedAt) {
+        const upMs = Date.parse(p.updatedAt);
+        const svMs = Date.parse(meta.savedAt);
+        localFileDirty = Number.isFinite(upMs) && Number.isFinite(svMs) && (upMs > svMs + 1500);
+      } else {
+        localFileDirty = false;
+      }
+      refreshLocalFileState(p.id);
+    }
+
     hideWelcome();
     applyTableWidth();
     chartPane.scrollLeft = 0;
@@ -749,7 +784,8 @@
     renderAll();
     scrollToScheduleStart();
     updateTitle();
-    saveProjectNow();
+    syncLocalFileUI();
+    saveProjectNow({ fromOpen: true });
     requestAnimationFrame(() => { applyTableWidth(); });
   }
 
@@ -786,10 +822,14 @@
 
   function goHome() {
     if (!project) return;
-    saveProjectNow();
+    saveProjectNow({ fromOpen: true });
     store.del(STORAGE.lastProject);
     project = null;
     derived = null;
+    localFileLoadSeq += 1;
+    localFileHandle = null;
+    localFilePerm = 'none';
+    localFileDirty = false;
     refreshCalendar();
     selectOnly(null);
     undoStack = [];
@@ -805,6 +845,7 @@
     groupBy = 'none';
     lastPhaseSig = '';
     clearPlanner();
+    syncLocalFileUI();
     showWelcome();
   }
 
@@ -820,21 +861,32 @@
     });
   }
 
-  function saveProjectNow() {
+  function saveProjectNow(opts) {
     if (!project) return;
+    const o = opts || {};
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     const now = new Date().toISOString();
-    project.updatedAt = now;
+    if (!o.fromOpen) project.updatedAt = now;
     try {
       const ok1 = store.set(STORAGE.project(project.id), JSON.stringify(project));
       const idx = loadIndex().filter(e => e.id !== project.id);
-      idx.unshift({ id: project.id, name: project.name, updatedAt: now, taskCount: project.tasks.length });
+      idx.unshift({ id: project.id, name: project.name, updatedAt: project.updatedAt || now, taskCount: project.tasks.length });
       const ok2 = store.set(STORAGE.index, JSON.stringify(idx.slice(0, 40)));
       pushHistorySnapshot();
       if (!ok1 || !ok2) warnStorage();
     } catch (err) {
       console.warn('Saving failed', err);
       warnStorage();
+    }
+    if (!o.fromOpen && !o.skipDiskAutoSave) {
+      const meta = getFileMeta(project.id);
+      if (localFileHandle || (meta && meta.name)) {
+        localFileDirty = true;
+        syncLocalFileUI();
+      }
+      if (localFileHandle && localFilePerm === 'granted' && meta && meta.autoSave) {
+        saveProjectToLocalFile({ silent: true });
+      }
     }
   }
 
@@ -844,21 +896,401 @@
     saveTimer = setTimeout(() => { saveTimer = null; saveProjectNow(); }, 300);
   }
 
-  function exportProject() {
-    if (!project) return;
-    saveProjectNow();
-    const data = JSON.stringify(project, null, 2);
-    const blob = new Blob([data], { type: 'application/json' });
+  // ---------- local file saving & remembered location ----------
+
+  function suggestedProjectFilename(proj) {
+    const p = proj || project;
+    const safe = ((p && p.name) || 'project').replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'project';
+    return safe + '.jgantt.json';
+  }
+
+  function projectFilePickerTypes() {
+    return [{
+      description: 'J-GANTT Project',
+      accept: { 'application/json': ['.jgantt.json', '.json'] },
+    }];
+  }
+
+  function syncLocalFileUI() {
+    if (!btnFileStatus || !fileChipName) return;
+    if (!project) {
+      btnFileStatus.hidden = true;
+      if (btnSaveJson) {
+        btnSaveJson.classList.remove('has-unsaved');
+        btnSaveJson.title = 'Save project locally (Ctrl+S)';
+      }
+      return;
+    }
+    const meta = getFileMeta(project.id);
+    const fileName = (localFileHandle && localFileHandle.name) || (meta && meta.name) || '';
+    const hasLink = !!fileName;
+    const hasHandle = !!localFileHandle;
+
+    btnFileStatus.hidden = false;
+    btnFileStatus.classList.remove('unlinked', 'saved', 'dirty', 'needs-perm');
+
+    if (!hasLink) {
+      btnFileStatus.classList.add('unlinked');
+      fileChipName.textContent = 'Save to disk…';
+      btnFileStatus.title = 'Save this project to a file on your computer and remember its location';
+      if (btnSaveJson) {
+        btnSaveJson.classList.remove('has-unsaved');
+        btnSaveJson.title = 'Save project to computer (Ctrl+S)';
+      }
+      return;
+    }
+
+    fileChipName.textContent = fileName;
+    if (localFileDirty) {
+      btnFileStatus.classList.add('dirty');
+      btnFileStatus.title = hasHandle
+        ? `Unsaved changes for ${fileName} — press Ctrl+S to save directly here · Click for options`
+        : `Unsaved changes since downloading ${fileName} — click for options`;
+    } else if (hasHandle && localFilePerm !== 'granted') {
+      btnFileStatus.classList.add('needs-perm');
+      btnFileStatus.title = `Remembered file: ${fileName} — press Ctrl+S to reconnect & save here · Click for options`;
+    } else {
+      btnFileStatus.classList.add('saved');
+      const autoLabel = (meta && meta.autoSave && hasHandle) ? ' (auto-save on)' : '';
+      btnFileStatus.title = hasHandle
+        ? `Saved to ${fileName}${autoLabel} — Ctrl+S saves directly here · Click for options`
+        : `Last saved as ${fileName} · Click for options`;
+    }
+    if (btnSaveJson) {
+      btnSaveJson.classList.toggle('has-unsaved', localFileDirty);
+      btnSaveJson.title = hasHandle
+        ? `Save to ${fileName} (Ctrl+S)`
+        : 'Save project to computer (Ctrl+S)';
+    }
+  }
+
+  async function refreshLocalFileState(projId) {
+    const seq = ++localFileLoadSeq;
+    try {
+      const handle = await getFileHandle(projId);
+      if (seq !== localFileLoadSeq || !project || project.id !== projId) return;
+      localFileHandle = handle || null;
+      if (handle) {
+        lastUsedFileHandle = handle;
+        localFilePerm = await verifyHandlePermission(handle, 'readwrite', false);
+        if (seq !== localFileLoadSeq || !project || project.id !== projId) return;
+        const meta = getFileMeta(projId);
+        if (!meta || meta.name !== handle.name || !meta.hasHandle) {
+          setFileMeta(projId, { name: handle.name, hasHandle: true });
+        }
+      } else {
+        localFilePerm = 'none';
+      }
+      syncLocalFileUI();
+    } catch (e) {
+      if (seq === localFileLoadSeq) {
+        localFileHandle = null;
+        localFilePerm = 'none';
+        syncLocalFileUI();
+      }
+    }
+  }
+
+  function writeProjectToHandle(projId, handle, jsonStr) {
+    const run = async () => {
+      const writable = await handle.createWritable();
+      await writable.write(jsonStr);
+      await writable.close();
+      const savedAt = new Date().toISOString();
+      await saveFileHandle(projId, handle);
+      lastUsedFileHandle = handle;
+      setFileMeta(projId, { name: handle.name || suggestedProjectFilename(), savedAt, hasHandle: true });
+      if (project && project.id === projId) {
+        localFileHandle = handle;
+        localFilePerm = 'granted';
+        localFileDirty = false;
+        syncLocalFileUI();
+      }
+    };
+    const next = localFileWriteChain.then(run, run);
+    localFileWriteChain = next.catch(() => {});
+    return next;
+  }
+
+  function downloadProjectBlob(jsonStr, filename) {
+    const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const safe = (project.name || 'project').replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'project';
     a.href = url;
-    a.download = safe + '.jgantt.json';
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1200);
+  }
+
+  async function saveProjectToLocalFile(opts) {
+    if (!project) return false;
+    const o = opts || {};
+    const saveAs = !!o.saveAs;
+    const silent = !!o.silent;
+    const projId = project.id;
+
+    // Preserve user gesture: trigger file picker synchronously BEFORE any await when choosing a file.
+    const meta = getFileMeta(projId);
+    const existingHandle = (!saveAs && localFileHandle) ? localFileHandle : null;
+    const suggested = (localFileHandle && localFileHandle.name) || (meta && meta.name) || suggestedProjectFilename();
+
+    let pickerPromise = null;
+    let pickerStartInUsed = false;
+    if (!existingHandle && !silent && supportsFileSystemAccess()) {
+      const baseOpts = { id: 'jgantt-projects', suggestedName: suggested, types: projectFilePickerTypes() };
+      const startInHandle = localFileHandle || lastUsedFileHandle;
+      try {
+        if (startInHandle) {
+          pickerStartInUsed = true;
+          pickerPromise = window.showSaveFilePicker(Object.assign({}, baseOpts, { startIn: startInHandle }));
+        } else {
+          pickerPromise = window.showSaveFilePicker(baseOpts);
+        }
+      } catch (err) {
+        if (pickerStartInUsed) {
+          try { pickerPromise = window.showSaveFilePicker(baseOpts); }
+          catch (err2) { pickerPromise = null; }
+        } else {
+          pickerPromise = null;
+        }
+      }
+    }
+
+    saveProjectNow({ skipDiskAutoSave: true });
+    const data = JSON.stringify(project, null, 2);
+
+    // Path 1: Save directly back to the remembered file handle
+    if (existingHandle) {
+      const perm = await verifyHandlePermission(existingHandle, 'readwrite', !silent);
+      if (project && project.id === projId) localFilePerm = perm;
+      if (perm !== 'granted') {
+        syncLocalFileUI();
+        if (!silent) toast(`Permission needed to save to ${existingHandle.name}`, 'info');
+        return false;
+      }
+      try {
+        await writeProjectToHandle(projId, existingHandle, data);
+        if (!silent) toast(`Saved to ${existingHandle.name}`, 'ok');
+        return true;
+      } catch (err) {
+        if (err && err.name === 'NotFoundError' && !silent) {
+          toast('Remembered file was moved or deleted — choose a new save location', 'info');
+          return saveProjectToLocalFile({ saveAs: true });
+        }
+        console.error('Local file write failed', err);
+        if (!silent) toast('Could not save file: ' + ((err && err.message) || 'write error'), 'err');
+        return false;
+      }
+    }
+
+    if (silent) return false;
+
+    // Path 2: Save via File System Access API picker & remember handle for future sessions
+    if (pickerPromise) {
+      let handle = null;
+      try {
+        handle = await pickerPromise;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return false;
+        if (pickerStartInUsed && err && err.name === 'TypeError') {
+          try {
+            handle = await window.showSaveFilePicker({ id: 'jgantt-projects', suggestedName: suggested, types: projectFilePickerTypes() });
+          } catch (err2) {
+            if (err2 && err2.name === 'AbortError') return false;
+            handle = null;
+          }
+        } else {
+          handle = null;
+        }
+      }
+      if (handle) {
+        try {
+          await writeProjectToHandle(projId, handle, data);
+          toast(`Saved to ${handle.name} (location remembered)`, 'ok');
+          return true;
+        } catch (err) {
+          console.error('Local file write failed', err);
+          toast('Could not save file: ' + ((err && err.message) || 'write error'), 'err');
+          return false;
+        }
+      }
+    }
+
+    // Path 3: Fallback blob download (browsers without File System Access API or restricted contexts)
+    const fallbackName = suggestedProjectFilename();
+    downloadProjectBlob(data, fallbackName);
+    setFileMeta(projId, { name: fallbackName, savedAt: new Date().toISOString(), hasHandle: false });
+    if (project && project.id === projId) {
+      localFileDirty = false;
+      syncLocalFileUI();
+    }
     toast('Project saved as JSON file', 'ok');
+    return true;
+  }
+
+  function exportProject() {
+    return saveProjectToLocalFile({ saveAs: false });
+  }
+
+  async function openLocalProjectFile() {
+    if (supportsOpenFilePicker()) {
+      const baseOpts = { id: 'jgantt-projects', multiple: false, types: projectFilePickerTypes() };
+      const startInHandle = localFileHandle || lastUsedFileHandle;
+      let pickerPromise = null;
+      let startInUsed = false;
+      try {
+        if (startInHandle) {
+          startInUsed = true;
+          pickerPromise = window.showOpenFilePicker(Object.assign({}, baseOpts, { startIn: startInHandle }));
+        } else {
+          pickerPromise = window.showOpenFilePicker(baseOpts);
+        }
+      } catch (err) {
+        if (startInUsed) {
+          try { pickerPromise = window.showOpenFilePicker(baseOpts); }
+          catch (err2) { pickerPromise = null; }
+        }
+      }
+      if (pickerPromise) {
+        let handles = null;
+        try {
+          handles = await pickerPromise;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          if (startInUsed && err && err.name === 'TypeError') {
+            try { handles = await window.showOpenFilePicker(baseOpts); }
+            catch (err2) {
+              if (err2 && err2.name === 'AbortError') return;
+              handles = null;
+            }
+          } else {
+            handles = null;
+          }
+        }
+        if (handles && handles[0]) {
+          const handle = handles[0];
+          try {
+            const file = await handle.getFile();
+            const text = await file.text();
+            const p = normalizeProject(JSON.parse(text));
+            await saveFileHandle(p.id, handle);
+            lastUsedFileHandle = handle;
+            setFileMeta(p.id, { name: handle.name || file.name, savedAt: new Date().toISOString(), hasHandle: true });
+            openProject(p, { fileHandle: handle, fileDirty: false });
+            toast(`Opened “${p.name}” (${handle.name})`, 'ok');
+          } catch (err) {
+            console.error(err);
+            toast('Could not load JSON: ' + ((err && err.message) ? err.message : 'invalid file'), 'err');
+          }
+          return;
+        }
+      }
+    }
+    importFile.click();
+  }
+
+  async function reloadFromLocalFile() {
+    if (!project || !localFileHandle) return;
+    const handle = localFileHandle;
+    const doReload = async () => {
+      const perm = await verifyHandlePermission(handle, 'read', true);
+      if (perm !== 'granted') {
+        toast(`Permission needed to read ${handle.name}`, 'info');
+        return;
+      }
+      try {
+        const file = await handle.getFile();
+        const text = await file.text();
+        const p = normalizeProject(JSON.parse(text));
+        await saveFileHandle(p.id, handle);
+        setFileMeta(p.id, { name: handle.name, savedAt: new Date().toISOString(), hasHandle: true });
+        openProject(p, { fileHandle: handle, fileDirty: false });
+        toast(`Reloaded from ${handle.name}`, 'ok');
+      } catch (err) {
+        console.error(err);
+        toast('Could not reload file: ' + ((err && err.message) || 'read error'), 'err');
+      }
+    };
+    if (localFileDirty) {
+      openConfirmModal({
+        title: 'Reload from local file',
+        message: `Discard unsaved changes and reload “${handle.name}” from disk?`,
+        confirmLabel: 'Reload',
+        danger: true,
+        onConfirm: doReload,
+      });
+    } else {
+      await doReload();
+    }
+  }
+
+  async function toggleAutoSaveToFile() {
+    if (!project) return;
+    const meta = getFileMeta(project.id) || {};
+    const next = !meta.autoSave;
+    if (next && localFileHandle) {
+      const perm = await verifyHandlePermission(localFileHandle, 'readwrite', true);
+      localFilePerm = perm;
+      if (perm !== 'granted') {
+        syncLocalFileUI();
+        toast('Write permission is required for auto-save to file', 'info');
+        return;
+      }
+    }
+    setFileMeta(project.id, { autoSave: next });
+    syncLocalFileUI();
+    if (next && localFileDirty && localFileHandle && localFilePerm === 'granted') {
+      saveProjectToLocalFile({ silent: true });
+    }
+    toast(next ? 'Auto-save to local file enabled' : 'Auto-save to local file disabled', 'info');
+  }
+
+  async function unlinkLocalFile() {
+    if (!project) return;
+    const projId = project.id;
+    localFileHandle = null;
+    localFilePerm = 'none';
+    localFileDirty = false;
+    deleteFileMeta(projId);
+    await deleteFileHandle(projId);
+    syncLocalFileUI();
+    toast('Forgot saved file location for this project', 'info');
+  }
+
+  function openLocalFileMenu(x, y) {
+    if (!project) return;
+    const build = () => {
+      const meta = getFileMeta(project.id);
+      const name = (localFileHandle && localFileHandle.name) || (meta && meta.name) || '';
+      const hasHandle = !!localFileHandle;
+      if (!name) {
+        return [
+          { label: 'Save to computer…', shortcut: 'Ctrl+S', icon: 'save', action: () => saveProjectToLocalFile({ saveAs: false }) },
+          { label: 'Open local file…', shortcut: 'Ctrl+O', icon: 'upload', action: () => openLocalProjectFile() },
+        ];
+      }
+      const items = [
+        { label: hasHandle ? `Save to ${name}` : 'Save a copy…', shortcut: 'Ctrl+S', icon: 'save', action: () => saveProjectToLocalFile({ saveAs: false }) },
+        { label: 'Save As…', shortcut: 'Ctrl+Shift+S', icon: 'download', action: () => saveProjectToLocalFile({ saveAs: true }) },
+      ];
+      if (hasHandle) {
+        items.push({ label: `Reload from ${name}`, icon: 'rotate', action: () => reloadFromLocalFile() });
+      }
+      items.push({ separator: true });
+      if (hasHandle) {
+        items.push({
+          label: 'Auto-save to local file',
+          icon: (meta && meta.autoSave) ? 'check' : 'square',
+          keepOpen: true,
+          action: () => toggleAutoSaveToFile(),
+        });
+      }
+      items.push({ label: 'Forget saved location', icon: 'unlink', action: () => unlinkLocalFile() });
+      return items;
+    };
+    openContextMenu(x, y, build);
   }
 
   function restoreLastProject() {
@@ -3147,16 +3579,16 @@
                 <li><b>Critical path</b> — toggle with the lightning button</li>
                 <li><b>Bar labels</b> — toggle with the tag button</li>
                 <li><b>Bar color</b> — right-click a task → <b>Bar Color</b>, or use Task Details</li>
-                <li><b>Predecessors</b> — edit in the table (e.g. <code>2FS+1, 3SS</code>) or in Task Details; click a dependency arrow to edit its type/lag or delete it; drag the circle at the end of a bar onto another task to link them</li>
+                <li><b>Predecessors</b> — edit in the table (e.g. <code>2FS+1, 3SS</code>) or in Task Details; click a dependency link to edit its type/lag or delete it; drag the circle at the end of a bar onto another task to link them</li>
                 <li><b>Baseline &amp; variance</b> — save/clear a baseline in Project Settings (gear icon); baseline bars appear under tasks, and Baseline/Variance columns are available from the Columns menu</li>
                 <li><b>Status date</b> — set it in Project Settings to highlight overdue tasks (before the status date and not complete)</li>
                 <li><b>Durations</b> — click a duration to select its number, then type a value in the unit shown beside the cell; pick the unit (d / w / m) in the toolbar (${(() => { const f = durationFactors(); return `1w = ${f.w}d, 1m = ${f.m}d`; })()})</li>
-                <li><b>Modern arrows</b> — dependency lines use smooth curves and chevrons</li>
+                <li><b>Clean dependency links</b> — links route around task bars with rounded corners and modern dot endpoints</li>
               </ul>
               <h4>Files, export & projects</h4>
               <ul class="help-list">
-                <li><b>Save JSON</b> — <kbd>Ctrl</kbd>+<kbd>S</kbd> downloads <code>.jgantt.json</code></li>
-                <li><b>Load JSON</b> — open any saved project file</li>
+                <li><b>Save locally</b> — <kbd>Ctrl</kbd>+<kbd>S</kbd> saves to your computer and remembers the file location across sessions (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> for Save As…); click the file badge in the top bar to reload from disk or enable auto-save to file</li>
+                <li><b>Open local file</b> — <kbd>Ctrl</kbd>+<kbd>O</kbd> opens a <code>.jgantt.json</code> file and remembers where it lives</li>
                 <li><b>Export</b> — image button opens a <b>preview</b> with format, page/picture size, zoom, date range, columns (auto-fit to all text, or narrow to content only with shortened titles), theme, colors and resolution (the calendar grid runs to the edge); then you choose where to save the JPG or PDF</li>
                 <li><b>Projects</b> — everything auto-saves in this browser and appears on the home screen</li>
                 <li><b>CSV / TSV</b> — the table button opens export/copy and paste/file import with predecessor and actual-date columns</li>
@@ -3596,20 +4028,19 @@
     const hitParts = [];
     const byId = renderCache ? renderCache.byId : new Map(project.tasks.map(t => [t.id, t]));
     const nameOf = id => { const x = byId.get(id); return x ? x.name : 'Task'; };
+    const linkOpts = { rowH: ROW_H, obstacles: pos };
     for (const t of vtasks) {
       for (const p of (t.preds || [])) {
         const a = pos.get(p.id), b = pos.get(t.id);
         if (!a || !b) continue;
-        const geo = EXP.linkGeometry(a, b, p.type);
+        const geo = EXP.linkGeometry(a, b, p.type, linkOpts);
         const d = EXP.linkPathD(geo);
-        const chev = EXP.linkChevron(geo, 5);
         const critLink = cpOn && !!(derived.info.get(p.id) || {}).critical && !!(derived.info.get(t.id) || {}).critical;
         const inChain = chainIds.has(p.id) && chainIds.has(t.id);
+        const dotR = (critLink || inChain) ? 3.5 : 3.2;
         const lagLabel = (p.type !== 'FS' || p.lag) ? `${p.type}${p.lag ? (p.lag > 0 ? '+' : '') + p.lag : ''}` : '';
-        const mx = (geo.x1 + 3 * geo.c1x + 3 * geo.c2x + geo.x2) / 8;
-        const my = (geo.y1 + geo.y2) / 2;
-        const lagHtml = lagLabel ? `<text class="link-lag" x="${mx.toFixed(1)}" y="${(my - 4).toFixed(1)}" text-anchor="middle">${esc(lagLabel)}</text>` : '';
-        linkParts.push(`<g class="link${critLink ? ' crit' : ''}${(cpOn && !critLink) ? ' dim' : ''}${inChain ? ' chain' : ''}" data-from="${escAttr(p.id)}" data-to="${escAttr(t.id)}" data-type="${escAttr(p.type)}" data-lag="${p.lag || 0}"><path class="line" d="${d}"/><path class="arrow" d="${chev}"/>${lagHtml}</g>`);
+        const lagHtml = lagLabel ? `<text class="link-lag" x="${geo.labelX.toFixed(1)}" y="${geo.labelY.toFixed(1)}" text-anchor="middle">${esc(lagLabel)}</text>` : '';
+        linkParts.push(`<g class="link${critLink ? ' crit' : ''}${(cpOn && !critLink) ? ' dim' : ''}${inChain ? ' chain' : ''}" data-from="${escAttr(p.id)}" data-to="${escAttr(t.id)}" data-type="${escAttr(p.type)}" data-lag="${p.lag || 0}"><path class="line" d="${d}"/><circle class="dot" cx="${geo.dotX.toFixed(1)}" cy="${geo.dotY.toFixed(1)}" r="${dotR.toFixed(1)}"/>${lagHtml}</g>`);
         const tip = `${nameOf(p.id)} → ${nameOf(t.id)} (${p.type}${p.lag ? (p.lag > 0 ? '+' : '') + p.lag : ''}) — click to edit`;
         hitParts.push(`<path class="link-hit" d="${d}" data-from="${escAttr(p.id)}" data-to="${escAttr(t.id)}"><title>${esc(tip)}</title></path>`);
       }
@@ -3701,17 +4132,23 @@
     populateTemplateSelect();
     const idx = loadIndex();
     if (!idx.length) {
-      recentList.innerHTML = `<div class="recent-empty">No saved projects yet.<br>Create a new project or load a JSON file. Projects you open or create are saved automatically in this browser and listed here so you can reopen them.</div>`;
+      recentList.innerHTML = `<div class="recent-empty">No saved projects yet.<br>Create a new project or open a local JSON file. Projects you open or create are saved automatically in this browser and listed here so you can reopen them.</div>`;
       return;
     }
+    const allFileMeta = loadAllFileMeta();
     recentList.innerHTML = idx.map(e => {
       const cnt = Number.isFinite(Number(e.taskCount)) ? Number(e.taskCount) : 0;
+      const fMeta = allFileMeta[e.id];
+      const fileHtml = (fMeta && fMeta.name)
+        ? `<span class="recent-file" title="Remembered local file: ${escAttr(fMeta.name)}">${icon('save', 11)}<span>${esc(fMeta.name)}</span></span>`
+        : '';
       return `<div class="recent-item">
         <button class="recent-open" type="button" data-open="${escAttr(e.id)}" title="Open project">
           <span class="recent-ico">${icon('layout', 16)}</span>
           <span class="recent-text">
             <span class="recent-name">${esc(e.name || 'Untitled Project')}</span>
             <span class="recent-meta">${cnt} task${cnt === 1 ? '' : 's'} · Updated ${esc(formatUpdated(e.updatedAt))}</span>
+            ${fileHtml}
           </span>
         </button>
         <button class="recent-del" type="button" data-del="${escAttr(e.id)}" title="Delete from browser storage" aria-label="Delete project from browser storage">${icon('trash', 15)}</button>
@@ -3738,8 +4175,10 @@
     btnUndo.disabled = !has || undoStack.length === 0;
     btnRedo.disabled = !has || redoStack.length === 0;
     btnSaveJson.disabled = !has;
+    if (btnSaveAs) btnSaveAs.disabled = !has;
     btnLoadJson.disabled = false;
     btnExport.disabled = !has;
+    syncLocalFileUI();
     if (btnData) btnData.disabled = !has;
     if (btnSettings) btnSettings.disabled = !has;
     btnHome.disabled = !has;
@@ -4437,9 +4876,15 @@
     btnHome.addEventListener('click', goHome);
     btnUndo.addEventListener('click', undo);
     btnRedo.addEventListener('click', redo);
-    btnSaveJson.addEventListener('click', exportProject);
-    btnLoadJson.addEventListener('click', () => importFile.click());
-    welcomeImportBtn.addEventListener('click', () => importFile.click());
+    btnSaveJson.addEventListener('click', () => saveProjectToLocalFile({ saveAs: false }));
+    if (btnSaveAs) btnSaveAs.addEventListener('click', () => saveProjectToLocalFile({ saveAs: true }));
+    btnLoadJson.addEventListener('click', openLocalProjectFile);
+    welcomeImportBtn.addEventListener('click', openLocalProjectFile);
+    if (btnFileStatus) btnFileStatus.addEventListener('click', () => {
+      if (!project) return;
+      const r = btnFileStatus.getBoundingClientRect();
+      openLocalFileMenu(r.left, r.bottom + 4);
+    });
     btnExport.addEventListener('click', () => {
       if (!project || !derived) return;
       openExportModal();
@@ -4556,7 +5001,8 @@
         const text = await file.text();
         const data = JSON.parse(text);
         const p = normalizeProject(data);
-        openProject(p);
+        if (file.name) setFileMeta(p.id, { name: file.name, savedAt: new Date().toISOString(), hasHandle: false });
+        openProject(p, { fileDirty: false });
         toast(`Loaded “${p.name}”`, 'ok');
       } catch (err) {
         console.error(err);
@@ -4882,7 +5328,12 @@
       const mod = ev.ctrlKey || ev.metaKey;
       if (mod && key.toLowerCase() === 's') {
         ev.preventDefault();
-        if (project) exportProject();
+        if (project) saveProjectToLocalFile({ saveAs: !!ev.shiftKey });
+        return;
+      }
+      if (mod && key.toLowerCase() === 'o' && !isModalOpen()) {
+        ev.preventDefault();
+        openLocalProjectFile();
         return;
       }
       if (!project || isModalOpen()) return;
@@ -4979,7 +5430,7 @@
       });
     });
     window.addEventListener('beforeunload', () => {
-      if (project) saveProjectNow();
+      if (project) saveProjectNow({ fromOpen: true });
     });
   }
 
@@ -4996,6 +5447,8 @@
     applyUiScale(Number.isFinite(storedScale) ? storedScale : 1);
 
     if (newProjStart && !newProjStart.value) newProjStart.value = strFromDay(snapFwd(todayDay()));
+
+    getLastFileHandle().then(h => { if (h && !lastUsedFileHandle) lastUsedFileHandle = h; }).catch(() => {});
 
     bindEvents();
     renderWelcome();

@@ -78,7 +78,7 @@
     check('critical rows highlighted', qa('.chart-row.critical').length >= 6, qa('.chart-row.critical').length);
     check('dependency links drawn', qa('.links-layer .link').length === 6, qa('.links-layer .link').length);
     check('critical links highlighted', qa('.links-layer .link.crit').length === 5, qa('.links-layer .link.crit').length);
-    check('dependency arrows use smooth curves and chevrons', qa('.links-layer .link path.line').length === 6 && qa('.links-layer .link path.arrow').length === 6 && qa('.links-layer polygon').length === 0 && qa('.links-layer .link path.line').every(el => / C /.test(el.getAttribute('d') || '')), qa('.links-layer .link path.line').length + ' lines, ' + qa('.links-layer .link path.arrow').length + ' arrows');
+    check('dependency links use rounded orthogonal routes and modern dots', qa('.links-layer .link path.line').length === 6 && qa('.links-layer .link circle.dot').length === 6 && qa('.links-layer .link path.arrow').length === 0 && qa('.links-layer polygon').length === 0 && qa('.links-layer .link path.line').every(el => / Q /.test(el.getAttribute('d') || '')), qa('.links-layer .link path.line').length + ' lines, ' + qa('.links-layer .link circle.dot').length + ' dots');
     check('column header uses Description', (q('.table-header .th[data-col="name"] .th-label') || {}).textContent === 'Description', q('.table-header .th[data-col="name"] .th-label') && q('.table-header .th[data-col="name"] .th-label').textContent);
     check('dependency links layer sits behind task rows/bars', Number(w.getComputedStyle(q('.links-layer')).zIndex) < Number(w.getComputedStyle(q('.chart-rows')).zIndex), w.getComputedStyle(q('.links-layer')).zIndex + ' vs ' + w.getComputedStyle(q('.chart-rows')).zIndex);
 
@@ -1331,7 +1331,7 @@
     const svgKey = exportCalls.length > callsBeforeSvg ? exportCalls[exportCalls.length - 1].suggestedName : null;
     const svgBytes = svgKey ? exportFiles[svgKey] : null;
     const svgText = svgBytes ? new TextDecoder('utf-8').decode(svgBytes) : '';
-    check('SVG export produces valid SVG markup', !!svgKey && svgKey.endsWith('.svg') && svgText.startsWith('<?xml') && /<svg\b/.test(svgText) && /<\/svg>\s*$/.test(svgText), svgKey || 'no svg');
+    check('SVG export produces valid SVG markup with modern dots', !!svgKey && svgKey.endsWith('.svg') && svgText.startsWith('<?xml') && /<svg\b/.test(svgText) && /<circle\b/.test(svgText) && /<\/svg>\s*$/.test(svgText), svgKey || 'no svg');
     if (!d.getElementById('modalRoot').hidden) {
       d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await sleep(30);
@@ -1369,6 +1369,38 @@
     check('context menu ArrowDown sets keyboard focus on first item', !!q('#contextMenu .menu-item.kbd-focus'));
     d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await sleep(20);
+
+    // 8) Local file save & remembered location across saves / welcome screen
+    let localPickerCalls = 0;
+    let localWrites = [];
+    w.showSaveFilePicker = async (opts) => {
+      localPickerCalls += 1;
+      return {
+        name: 'my_plan.jgantt.json',
+        queryPermission: async () => 'granted',
+        requestPermission: async () => 'granted',
+        createWritable: async () => ({
+          write: async (data) => { localWrites.push(String(data)); },
+          close: async () => {},
+        }),
+      };
+    };
+    d.getElementById('btnSaveJson').click();
+    await sleep(80);
+    check('first local save opens picker, writes JSON, and updates file chip', localPickerCalls === 1 && localWrites.length === 1 && q('#fileChipName').textContent === 'my_plan.jgantt.json' && q('#btnFileStatus').classList.contains('saved'), localPickerCalls + ' picker, chip=' + (q('#fileChipName') && q('#fileChipName').textContent));
+    // Edit a task -> chip shows dirty state
+    fieldOf(0, 'name').value = 'Edited For Disk Save';
+    fieldOf(0, 'name').dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(360);
+    check('editing after local save marks file chip dirty', q('#btnFileStatus').classList.contains('dirty') && d.getElementById('btnSaveJson').classList.contains('has-unsaved'));
+    // Second save reuses remembered handle without reopening picker
+    d.getElementById('btnSaveJson').click();
+    await sleep(80);
+    check('subsequent local save writes directly to remembered file without picker', localPickerCalls === 1 && localWrites.length === 2 && /Edited For Disk Save/.test(localWrites[1]) && q('#btnFileStatus').classList.contains('saved'), localPickerCalls + ' picker, writes=' + localWrites.length);
+    // Going home shows remembered filename badge on recent project card
+    d.getElementById('btnHome').click();
+    await sleep(50);
+    check('welcome recent project shows remembered local file badge', !!q('#recentList .recent-file') && /my_plan\.jgantt\.json/.test(q('#recentList .recent-file').textContent), q('#recentList .recent-file') && q('#recentList .recent-file').textContent);
 
     done();
   }

@@ -28,6 +28,7 @@ jobs:
           node tests/scheduler.test.js
           node tests/csv.test.js
           node tests/storage.test.js
+          node tests/links.test.js
 
       - name: Run browser smoke test
         run: |
