@@ -1,10 +1,8 @@
 # J-GANTT
 
-A modern, neon-styled Gantt chart planner with MS Project–style basics: auto scheduling with custom working calendars, WBS summaries, dependency types with lag, milestones, progress tracking, critical path, baselines & variance, actual dates, CSV/TSV import-export, templates, localization, version history, drag-to-reschedule, JSON save/load, browser auto-save, and JPG/PDF export.
+A modern, neon-styled Gantt chart planner with MS Project–style basics: auto scheduling with custom working calendars, WBS summaries, dependency types with lag, milestones, progress tracking, critical path, baselines & variance, actual dates, CSV/TSV import-export, templates, localization, version history, drag-to-reschedule, checksummed JSON save/load, browser auto-save, and JPG/PDF export.
 
-> **Archive:** the previous version of the app is kept in [`v1/`](v1/) (`v1/index.html` etc.). Open the root `index.html` for the current version.
-
-**Zero build step, no terminal needed:** just double-click **`index.html`** in this folder. It opens in your default browser.
+**Zero build step, no terminal needed:** just double-click **`index.html`** in this folder. It opens in your default browser, including Firefox. For the most predictable browser recovery, you can also serve the folder from a fixed local address (for example `python3 -m http.server 8000` and open `http://localhost:8000/`); the app still has no server, login, or external database.
 
 ## Features
 
@@ -48,9 +46,13 @@ A modern, neon-styled Gantt chart planner with MS Project–style basics: auto s
 - On launch: the **last open project is reopened automatically**; otherwise the welcome screen offers **create a new blank project**, **create from template**, **try the sample project**, **load a JSON file**, or **reopen a recent project**
 - **Templates**: built-in Product Launch, Home Renovation, Event Planning and Marketing Campaign templates, plus save the current project as a custom template in Project Settings (custom templates reuse its structure at a new start date)
 - **Localization settings** (Project Settings): date format (locale / ISO / US / EU), week start day, working hours per day (hourly timeline ticks) and default duration display unit; new projects inherit the saved defaults
-- **Version history**: automatic project snapshots stored in the browser, listed in Project Settings with one-click restore
-- Every project auto-saves in browser `localStorage` and appears on the Projects home screen
-- **Save JSON** (download icon) downloads `<project>.jgantt.json`; **Load JSON** (upload icon) imports it
+- **Version history**: automatic project snapshots stored in IndexedDB, listed in Project Settings with one-click restore, plus **Restore previous copy** for the immediately preceding browser save
+- Every project autosaves in browser **IndexedDB** and appears on the Projects home screen; legacy `localStorage` projects are migrated automatically. If IndexedDB is unavailable, the app visibly falls back to limited `localStorage` storage (or memory), and a notice tells you to download a JSON backup
+- **Save project** (standard floppy-disk icon, `Ctrl + S`) downloads a self-contained `<project>.jgantt.json` backup. It works the same way in Firefox, Chromium, and WebKit browsers; it never claims to overwrite a previously chosen file
+- **Open project file** (open-folder icon, `Ctrl + O`) imports a `.jgantt.json` file or a legacy raw project JSON file. If the file and an existing browser project share an identity but differ, you choose **Open as a copy** or **Replace browser copy**; nothing is overwritten silently
+- **Save format safety**: downloads include a format version, document identity, revision, checksum, and the previous copy for recovery. Files from a newer format are refused instead of being silently rewritten
+- **Concurrent-tab protection**: saves compare revisions, so a stale tab pauses autosave and lets you reload the newer browser copy or save this tab as a separate copy
+- **Trash instead of immediate deletion**: removed browser projects are kept in Trash for 30 days and can be restored; downloaded JSON files are never touched
 - **Projects** (folder icon) returns to the welcome screen; going home means a reload shows the welcome screen (no project open)
 
 ## Keyboard shortcuts
@@ -68,7 +70,8 @@ A modern, neon-styled Gantt chart planner with MS Project–style basics: auto s
 | Task details | double-click row or bar |
 | Undo / Redo | `Ctrl + Z` / `Ctrl + Y` |
 | Timeline zoom in / out | `Ctrl + scroll`, `Ctrl + +` / `Ctrl + -`, `Ctrl + 0` |
-| Save project as JSON | `Ctrl + S` |
+| Save project as a JSON copy | `Ctrl + S` |
+| Open project file | `Ctrl + O` |
 | Help | `?` |
 
 Predecessor cell format: row number with optional type and lag, e.g. `2`, `3SS+1`, `4FF-1` (negative lag = lead). In Task Details you can also pick predecessors from dropdowns.
@@ -81,28 +84,19 @@ Duration cells show the number only, with the current unit (`d`, `w` or `m`) dis
 | --- | --- |
 | `index.html` | App shell — **open this file** |
 | `styles.css` | Themes, layout, neon styling, palette classes |
-| `app.js` | UI, rendering, interactions, storage, export, JSON import/export |
+| `app.js` | UI, rendering, interactions, save/recovery state, export, JSON import/export |
+| `storage.js` | Schema normalization, IndexedDB persistence/migration, save-file format, history and Trash |
 | `scheduler.js` | Pure scheduling engine (dates, working days, dependencies, summaries, critical path) |
+| `csv.js` | CSV/TSV parsing, mapping, and export helpers |
+| `export.js` | JPG, PDF, and SVG rendering and the export preview |
 | `logo.svg` | Neon alien-head app logo and browser tab favicon |
-| `v1/` | Archived previous version of the app (open `v1/index.html` to run it) |
-| `tests/scheduler.test.js` | Node unit tests for the scheduling engine |
-| `tests/smoke.html` | End-to-end UI smoke test (headless Chrome/Edge with a fresh profile) |
-
-## Running the tests (optional)
-
-```powershell
-node tests/scheduler.test.js
-```
-
-Browser smoke test (fresh profile):
-
-```powershell
-& "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new --no-sandbox --disable-gpu --allow-file-access-from-files --user-data-dir="E:\ZED\J-GANTT\.tmp-smoke" --virtual-time-budget=20000 --dump-dom "file:///E:/ZED/J-GANTT/tests/smoke.html"
-```
 
 ## Notes
 
 - Default working calendar is Monday–Friday with no holidays; customise working week and holidays in Project Settings.
-- Browser auto-save data is local to the browser/profile used to open the file; use **Save JSON** for portable backups.
+- Browser autosave data is local to the browser profile and origin. Clearing site data or using private browsing can remove it. Use **Save project** for portable backups; a browser download only confirms that a download was started, not where the file went or whether the user replaced an older copy. Firefox may save a second file named `project (1).jgantt.json`.
+- Opening another browser copy, importing a conflicting file, or finding work changed in another tab pauses autosave and asks before replacing anything.
+- Browser autosave uses IndexedDB (with an explicit limited fallback if needed); `localStorage` is only used for small settings and templates. Existing projects from older versions are migrated into IndexedDB on first launch.
+- Project JSON files are plaintext. They protect against accidental overwrite through revision/checksum checks, but they are not encrypted; use OS account/file permissions for confidential plans.
 - The JPG/PDF export renders the columns selected in the export preview, visible tasks (respecting collapsed summaries), colors, critical-path highlighting and all bar labels, using the theme chosen in the preview.
 - Dates are stored as `YYYY-MM-DD`; all scheduling uses UTC-based day numbers so time zones and daylight saving don't shift results.

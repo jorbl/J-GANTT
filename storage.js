@@ -120,7 +120,6 @@
     defaults: 'jgantt.v1.defaults',
     theme: 'jgantt.v1.theme',
     uiScale: 'jgantt.v1.uiScale',
-    fileMeta: 'jgantt.v1.fileMeta',
   };
 
   const HISTORY_MIN_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes between automatic snapshots
@@ -156,6 +155,7 @@
   }
 
   const defaultStore = createStore();
+  const store = defaultStore;
 
   function loadIndex(storeArg) {
     const st = storeArg || defaultStore;
@@ -212,6 +212,7 @@
       createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
       updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
       version: 3,
+      revision: Number.isFinite(Number(raw.revision)) ? Math.max(0, Math.floor(Number(raw.revision))) : 0,
       calendar: sanitizeCalendar(raw.calendar),
       statusDate: statusDay !== null ? strFromDay(statusDay) : null,
       baseline: null,
@@ -363,6 +364,7 @@
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       version: 3,
+      revision: 0,
       calendar: sanitizeCalendar(null),
       statusDate: null,
       baseline: null,
@@ -470,14 +472,14 @@
     if (templateId === 'blank' || !BUILTIN_TEMPLATES[templateId]) {
       return {
         id: uid('p'), name, startDate, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-        version: 3, calendar: sanitizeCalendar(null), statusDate: null, baseline: null,
+        version: 3, revision: 0, calendar: sanitizeCalendar(null), statusDate: null, baseline: null,
         ui: defaultProjectUi({ zoom: DEFAULT_ZOOM_IDX }, storeArg), tasks: [],
       };
     }
     const def = BUILTIN_TEMPLATES[templateId];
     const p = {
       id: uid('p'), name, startDate, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      version: 3, calendar: sanitizeCalendar(null), statusDate: null, baseline: null,
+      version: 3, revision: 0, calendar: sanitizeCalendar(null), statusDate: null, baseline: null,
       ui: defaultProjectUi({ zoom: DEFAULT_ZOOM_IDX }, storeArg), tasks: [],
     };
     const byKey = new Map();
@@ -511,6 +513,7 @@
     data.createdAt = new Date().toISOString();
     data.updatedAt = new Date().toISOString();
     data.version = 3;
+    data.revision = 0;
     const oldStart = dayFromStr(data.startDate);
     const newStartDay = dayFromStr(startDate);
     const delta = (oldStart !== null && newStartDay !== null) ? newStartDay - oldStart : 0;
@@ -528,242 +531,873 @@
     return data;
   }
 
-  // ---------- version history ----------
+  // ---------- version history helpers ----------
 
-  function loadHistory(id, storeArg) {
-    const st = storeArg || defaultStore;
+  function appendHistoryEntry(items, project, opts) {
+    const o = opts || {};
+    const list = Array.isArray(items) ? items.slice() : [];
+    const nowMs = typeof o.now === 'number' ? o.now : Date.now();
+    const minInterval = typeof o.minIntervalMs === 'number' ? o.minIntervalMs : HISTORY_MIN_INTERVAL_MS;
+    let data;
     try {
-      const raw = st.get(STORAGE.history(id));
-      const list = raw ? JSON.parse(raw) : [];
-      return Array.isArray(list) ? list.filter(x => x && typeof x === 'object' && typeof x.data === 'string') : [];
+      data = JSON.stringify(Object.assign({}, project, { updatedAt: '' }));
+    } catch (e) {
+      return { items: list, added: false };
+    }
+    if (list.length && list[0].data === data) return { items: list, added: false };
+    if (!o.force && list.length) {
+      const lastMs = Date.parse(list[0].at);
+      if (Number.isFinite(lastMs) && (nowMs - lastMs) < minInterval) return { items: list, added: false };
+    }
+    list.unshift({
+      at: new Date(nowMs).toISOString(),
+      name: project.name,
+      taskCount: project.tasks.length,
+      revision: Number(project.revision) || 0,
+      manual: !!o.manual,
+      data: data,
+    });
+    return { items: list.slice(0, HISTORY_MAX_ITEMS), added: true };
+  }
+
+  // ---------- persistence: IndexedDB primary, localStorage fallback ----------
+
+  const DB_NAME = 'jgantt-persistence';
+  const DB_VERSION = 1;
+  const STORE_PROJECTS = 'projects';
+  const STORE_HISTORY = 'history';
+  const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+  const FILE_FORMAT = 'jgantt-project';
+  const FILE_FORMAT_VERSION = 1;
+  const FILE_EXTENSION = '.jgantt.json';
+
+  let dbPromise = null;
+  let persistenceReady = null;
+  const persistence = { ready: false, mode: 'unknown', error: null };
+  let indexCache = [];
+  let trashCache = [];
+  let recordCache = new Map();
+  let historyCache = new Map();
+
+  function cloneJson(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function hashString(str) {
+    // cyrb53-style non-cryptographic checksum. It catches corruption and accidental
+    // mismatches; it is deliberately not presented as tamper-proof security.
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+
+  function contentHash(project) {
+    if (!project) return '';
+    try {
+      // Revision and updatedAt are save metadata, not project content. Ignoring
+      // them lets a successful browser autosave keep the last backup hash valid.
+      const copy = Object.assign({}, project);
+      delete copy.revision;
+      delete copy.updatedAt;
+      return hashString(JSON.stringify(copy));
+    } catch (e) { return ''; }
+  }
+
+  function parseArray(raw) {
+    try {
+      const value = raw ? JSON.parse(raw) : [];
+      return Array.isArray(value) ? value : [];
     } catch (e) { return []; }
   }
 
-  /**
-   * Push a version history snapshot.
-   * Automatic calls throttle snapshots to at most once every HISTORY_MIN_INTERVAL_MS
-   * (unless the project has no snapshots yet or opts.force is true).
-   */
-  function pushHistorySnapshot(proj, opts, storeArg) {
-    if (!proj) return false;
-    const o = opts || {};
-    const st = storeArg || defaultStore;
-    const nowMs = typeof o.now === 'number' ? o.now : Date.now();
-    const minInterval = typeof o.minIntervalMs === 'number' ? o.minIntervalMs : HISTORY_MIN_INTERVAL_MS;
-    try {
-      const data = JSON.stringify(Object.assign({}, proj, { updatedAt: '' }));
-      const list = loadHistory(proj.id, st);
-      if (list.length && list[0].data === data) return false;
-      if (!o.force && list.length) {
-        const lastMs = Date.parse(list[0].at);
-        if (Number.isFinite(lastMs) && (nowMs - lastMs) < minInterval) return false;
-      }
-      list.unshift({
-        at: new Date(nowMs).toISOString(),
-        name: proj.name,
-        taskCount: proj.tasks.length,
-        manual: !!o.manual,
-        data: data,
-      });
-      let trimmed = list.slice(0, HISTORY_MAX_ITEMS);
-      while (trimmed.length > 0) {
-        if (st.set(STORAGE.history(proj.id), JSON.stringify(trimmed))) return true;
-        trimmed = trimmed.slice(0, trimmed.length - 1);
-      }
-      return false;
-    } catch (e) { return false; }
+  function normalizeBackup(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const hash = typeof raw.hash === 'string' ? raw.hash : '';
+    const at = typeof raw.at === 'string' ? raw.at : '';
+    if (!hash || !at) return null;
+    return { hash, at, label: raw.label === 'file' ? 'file' : 'download' };
   }
 
-  // ---------- local file persistence (File System Access API + IndexedDB) ----------
-
-  const FILE_DB_NAME = 'jgantt-local-files';
-  const FILE_DB_VERSION = 1;
-  const FILE_STORE_NAME = 'handles';
-  const LAST_HANDLE_KEY = '__last_handle__';
-  const memFileHandles = new Map();
-  let fileDbPromise = null;
-
-  function supportsFileSystemAccess() {
-    try { return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function'; }
-    catch (e) { return false; }
-  }
-
-  function supportsOpenFilePicker() {
-    try { return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function'; }
-    catch (e) { return false; }
-  }
-
-  function loadAllFileMeta(storeArg) {
-    const st = storeArg || defaultStore;
-    try {
-      const raw = st.get(STORAGE.fileMeta);
-      const parsed = raw ? JSON.parse(raw) : {};
-      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
-    } catch (e) { return {}; }
-  }
-
-  function getFileMeta(projectId, storeArg) {
-    if (!projectId) return null;
-    const all = loadAllFileMeta(storeArg);
-    const entry = all[projectId];
-    return (entry && typeof entry === 'object') ? entry : null;
-  }
-
-  function setFileMeta(projectId, patch, storeArg) {
-    if (!projectId || !patch || typeof patch !== 'object') return null;
-    const st = storeArg || defaultStore;
-    const all = loadAllFileMeta(st);
-    const prev = (all[projectId] && typeof all[projectId] === 'object') ? all[projectId] : {};
-    const next = {
-      name: typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim().slice(0, 260) : (prev.name || ''),
-      savedAt: typeof patch.savedAt === 'string' ? patch.savedAt : (prev.savedAt || null),
-      autoSave: typeof patch.autoSave === 'boolean' ? patch.autoSave : !!prev.autoSave,
-      hasHandle: typeof patch.hasHandle === 'boolean' ? patch.hasHandle : !!prev.hasHandle,
+  function makeIndexEntry(record) {
+    return {
+      id: record.id,
+      name: record.name || 'Untitled Project',
+      updatedAt: record.updatedAt || '',
+      taskCount: Number.isFinite(Number(record.taskCount)) ? Number(record.taskCount) : 0,
+      revision: Number(record.revision) || 0,
+      hasBackup: !!(record.backup && record.backup.hash),
+      backupAt: record.backup && record.backup.at ? record.backup.at : null,
+      backupHash: record.backup && record.backup.hash ? record.backup.hash : null,
+      contentHash: record.data ? contentHash(record.data) : null,
     };
-    all[projectId] = next;
-    st.set(STORAGE.fileMeta, JSON.stringify(all));
-    return next;
   }
 
-  function deleteFileMeta(projectId, storeArg) {
-    if (!projectId) return false;
-    const st = storeArg || defaultStore;
-    const all = loadAllFileMeta(st);
-    if (!(projectId in all)) return false;
-    delete all[projectId];
-    st.set(STORAGE.fileMeta, JSON.stringify(all));
-    return true;
+  function makeTrashEntry(record) {
+    return Object.assign(makeIndexEntry(record), { deletedAt: record.deletedAt || null });
   }
 
-  function openFileHandleDb() {
-    if (fileDbPromise) return fileDbPromise;
-    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-    fileDbPromise = new Promise(resolve => {
+  function sortNewest(list, field) {
+    return list.sort((a, b) => {
+      const ta = Date.parse(a[field] || '') || 0;
+      const tb = Date.parse(b[field] || '') || 0;
+      return tb - ta;
+    });
+  }
+
+  function rebuildCaches() {
+    const all = Array.from(recordCache.values());
+    indexCache = sortNewest(all.filter(r => !r.deletedAt).map(makeIndexEntry), 'updatedAt');
+    trashCache = sortNewest(all.filter(r => r.deletedAt).map(makeTrashEntry), 'deletedAt');
+  }
+
+  function cacheRecord(record) {
+    if (!record || !record.id) return;
+    recordCache.set(record.id, record);
+    rebuildCaches();
+  }
+
+  function makeRecord(project, extra) {
+    const o = extra || {};
+    const data = cloneJson(project);
+    const now = new Date().toISOString();
+    const revision = Number.isInteger(o.revision) ? o.revision : (Number(data.revision) || 0);
+    data.revision = revision;
+    return {
+      id: data.id,
+      name: data.name || 'Untitled Project',
+      createdAt: data.createdAt || now,
+      updatedAt: data.updatedAt || now,
+      taskCount: Array.isArray(data.tasks) ? data.tasks.length : 0,
+      revision,
+      data,
+      previous: o.previous ? cloneJson(o.previous) : null,
+      backup: normalizeBackup(o.backup),
+      deletedAt: o.deletedAt || null,
+      deletedAtMs: typeof o.deletedAtMs === 'number' ? o.deletedAtMs : null,
+    };
+  }
+
+  function recordFromStoredValue(value, fallbackId) {
+    let raw = value;
+    if (typeof raw === 'string') raw = JSON.parse(raw);
+    if (!raw || typeof raw !== 'object') throw new Error('Stored project is not an object');
+    // v2 record written by the IndexedDB fallback path.
+    if (raw.data && typeof raw.data === 'object' && Array.isArray(raw.data.tasks)) {
+      const data = normalizeProject(raw.data);
+      if (fallbackId && !data.id) data.id = fallbackId;
+      return makeRecord(data, {
+        revision: Number.isInteger(raw.revision) ? raw.revision : (Number(data.revision) || 0),
+        previous: raw.previous && raw.previous.tasks ? normalizeProject(raw.previous) : null,
+        backup: raw.backup,
+        deletedAt: raw.deletedAt || null,
+        deletedAtMs: raw.deletedAtMs,
+      });
+    }
+    // Legacy raw project stored directly under jgantt.v1.project.<id>.
+    const data = normalizeProject(raw);
+    if (fallbackId && !data.id) data.id = fallbackId;
+    return makeRecord(data);
+  }
+
+  function refreshCachesFromLegacy() {
+    recordCache = new Map();
+    historyCache = new Map();
+    const idx = parseArray(store.get(STORAGE.index));
+    for (const entry of idx) {
+      if (!entry || typeof entry.id !== 'string') continue;
+      const raw = store.get(STORAGE.project(entry.id));
+      if (!raw) continue;
+      try { cacheRecord(recordFromStoredValue(raw, entry.id)); } catch (e) { /* skip damaged entry */ }
+    }
+    // A fallback-mode project may exist without an index entry (for example after
+    // an interrupted migration). Prefer showing it over silently losing it.
+    try {
+      if (!recordCache.size && typeof localStorage !== 'undefined') {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) || '';
+          if (!key.startsWith('jgantt.v1.project.')) continue;
+          const id = key.slice('jgantt.v1.project.'.length);
+          try { cacheRecord(recordFromStoredValue(localStorage.getItem(key), id)); } catch (e) { /* skip */ }
+        }
+      }
+    } catch (e) { /* storage unavailable */ }
+    for (const rec of recordCache.values()) {
+      const rawHist = store.get(STORAGE.history(rec.id));
+      const items = parseArray(rawHist).filter(x => x && typeof x.data === 'string');
+      historyCache.set(rec.id, items);
+    }
+    rebuildCaches();
+  }
+
+  function idbReq(req) {
+    return new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
+    });
+  }
+
+  function idbGetAll(db, storeName) {
+    return idbReq(db.transaction(storeName, 'readonly').objectStore(storeName).getAll());
+  }
+
+  function openDb() {
+    if (dbPromise) return dbPromise;
+    if (typeof indexedDB === 'undefined') {
+      dbPromise = Promise.resolve(null);
+      return dbPromise;
+    }
+    dbPromise = new Promise(resolve => {
+      let settled = false;
+      const finish = value => { if (!settled) { settled = true; resolve(value); } };
       try {
-        const req = indexedDB.open(FILE_DB_NAME, FILE_DB_VERSION);
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains(FILE_STORE_NAME)) {
-            db.createObjectStore(FILE_STORE_NAME, { keyPath: 'id' });
+          if (!db.objectStoreNames.contains(STORE_PROJECTS)) {
+            db.createObjectStore(STORE_PROJECTS, { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains(STORE_HISTORY)) {
+            db.createObjectStore(STORE_HISTORY, { keyPath: 'id' });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => { fileDbPromise = null; resolve(null); };
-        req.onblocked = () => { fileDbPromise = null; resolve(null); };
-      } catch (e) {
-        fileDbPromise = null;
-        resolve(null);
-      }
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => {
+            try { db.close(); } catch (e) { /* ignore */ }
+            dbPromise = null;
+          };
+          finish(db);
+        };
+        req.onerror = () => finish(null);
+        req.onblocked = () => finish(null);
+      } catch (e) { finish(null); }
     });
-    return fileDbPromise;
+    return dbPromise;
   }
 
-  async function idbPutHandle(key, handle) {
-    const db = await openFileHandleDb();
-    if (!db) return false;
-    return new Promise(resolve => {
+  async function refreshCachesFromDb(db) {
+    const records = await idbGetAll(db, STORE_PROJECTS);
+    const histories = await idbGetAll(db, STORE_HISTORY);
+    recordCache = new Map();
+    historyCache = new Map();
+    for (const raw of records) {
+      if (!raw || typeof raw.id !== 'string' || !raw.data) continue;
       try {
-        const tx = db.transaction(FILE_STORE_NAME, 'readwrite');
-        tx.objectStore(FILE_STORE_NAME).put({
-          id: key,
-          handle,
-          name: (handle && typeof handle.name === 'string') ? handle.name : '',
-          updatedAt: new Date().toISOString(),
+        const data = normalizeProject(raw.data);
+        const rec = makeRecord(data, {
+          revision: Number.isInteger(raw.revision) ? raw.revision : (Number(data.revision) || 0),
+          previous: raw.previous && raw.previous.tasks ? normalizeProject(raw.previous) : null,
+          backup: raw.backup,
+          deletedAt: raw.deletedAt || null,
+          deletedAtMs: raw.deletedAtMs,
         });
-        tx.oncomplete = () => resolve(true);
+        recordCache.set(rec.id, rec);
+      } catch (e) { /* ignore an unreadable orphan; other projects still load */ }
+    }
+    for (const raw of histories) {
+      if (raw && typeof raw.id === 'string' && Array.isArray(raw.items)) {
+        historyCache.set(raw.id, raw.items.filter(x => x && typeof x.data === 'string'));
+      }
+    }
+    rebuildCaches();
+  }
+
+  async function migrateLegacyStorage(db) {
+    const idx = parseArray(store.get(STORAGE.index));
+    if (!idx.length) return 0;
+    let migrated = 0;
+    const remaining = [];
+    for (const entry of idx) {
+      if (!entry || typeof entry.id !== 'string') continue;
+      const raw = store.get(STORAGE.project(entry.id));
+      if (!raw) continue;
+      let rec;
+      try { rec = recordFromStoredValue(raw, entry.id); } catch (e) { remaining.push(entry); continue; }
+      let existing = null;
+      try { existing = await idbReq(db.transaction(STORE_PROJECTS, 'readonly').objectStore(STORE_PROJECTS).get(rec.id)); }
+      catch (e) { remaining.push(entry); continue; }
+      if (existing) { remaining.push(entry); continue; }
+      rec.revision = Math.max(1, Number(rec.revision) || 0);
+      rec.data.revision = rec.revision;
+      rec.deletedAt = null;
+      rec.deletedAtMs = null;
+      const histItems = parseArray(store.get(STORAGE.history(rec.id))).filter(x => x && typeof x.data === 'string');
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction([STORE_PROJECTS, STORE_HISTORY], 'readwrite');
+          tx.objectStore(STORE_PROJECTS).put(rec);
+          tx.objectStore(STORE_HISTORY).put({ id: rec.id, items: histItems });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('Migration failed'));
+          tx.onabort = () => reject(tx.error || new Error('Migration aborted'));
+        });
+        migrated++;
+        // The IndexedDB transaction committed, so the legacy copy is now redundant.
+        try { store.del(STORAGE.project(rec.id)); store.del(STORAGE.history(rec.id)); } catch (e) { /* ignore */ }
+      } catch (e) { remaining.push(entry); }
+    }
+    if (remaining.length) store.set(STORAGE.index, JSON.stringify(remaining));
+    else store.del(STORAGE.index);
+    return migrated;
+  }
+
+  function getPersistenceInfo() {
+    return { ready: persistence.ready, mode: persistence.mode, error: persistence.error };
+  }
+
+  async function purgeExpiredTrashInternal(db, nowMs) {
+    const cutoff = (typeof nowMs === 'number' ? nowMs : Date.now()) - TRASH_RETENTION_MS;
+    const expired = Array.from(recordCache.values()).filter(r => r.deletedAt && (r.deletedAtMs || Date.parse(r.deletedAt) || 0) < cutoff);
+    for (const rec of expired) {
+      try {
+        if (db) {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction([STORE_PROJECTS, STORE_HISTORY], 'readwrite');
+            tx.objectStore(STORE_PROJECTS).delete(rec.id);
+            tx.objectStore(STORE_HISTORY).delete(rec.id);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error('Purge failed'));
+            tx.onabort = () => reject(tx.error || new Error('Purge aborted'));
+          });
+        } else {
+          store.del(STORAGE.project(rec.id));
+          store.del(STORAGE.history(rec.id));
+        }
+        recordCache.delete(rec.id);
+        historyCache.delete(rec.id);
+      } catch (e) { /* next init retries */ }
+    }
+    if (expired.length) {
+      rebuildCaches();
+      if (!db) writeLegacyIndex();
+    }
+    return expired.length;
+  }
+
+  function initPersistence() {
+    if (persistenceReady) return persistenceReady;
+    persistenceReady = (async () => {
+      const db = await openDb();
+      if (!db) {
+        refreshCachesFromLegacy();
+        persistence.ready = true;
+        persistence.mode = 'localstorage';
+        persistence.error = 'IndexedDB is unavailable — using limited localStorage fallback';
+        return getPersistenceInfo();
+      }
+      try {
+        await migrateLegacyStorage(db);
+        await refreshCachesFromDb(db);
+        const purged = await purgeExpiredTrashInternal(db);
+        persistence.ready = true;
+        persistence.mode = 'indexeddb';
+        persistence.error = purged ? 'Old Trash items were removed after 30 days' : null;
+      } catch (err) {
+        refreshCachesFromLegacy();
+        persistence.ready = true;
+        persistence.mode = 'localstorage';
+        persistence.error = (err && err.message) || 'IndexedDB could not be initialized';
+      }
+      return getPersistenceInfo();
+    })().catch(err => {
+      refreshCachesFromLegacy();
+      persistence.ready = true;
+      persistence.mode = 'localstorage';
+      persistence.error = (err && err.message) || 'Storage initialization failed';
+      return getPersistenceInfo();
+    });
+    return persistenceReady;
+  }
+
+  function loadIndex() {
+    return indexCache.map(entry => Object.assign({}, entry));
+  }
+
+  function loadTrashIndex() {
+    return trashCache.map(entry => Object.assign({}, entry));
+  }
+
+  function loadHistory(id) {
+    const list = historyCache.get(id) || [];
+    return list.map(item => Object.assign({}, item));
+  }
+
+  function getCachedRecord(id) {
+    return recordCache.get(id) || null;
+  }
+
+  async function getProjectRecord(id) {
+    if (!id) return null;
+    if (persistence.mode === 'indexeddb') {
+      const db = await openDb();
+      if (db) {
+        try {
+          const rec = await idbReq(db.transaction(STORE_PROJECTS, 'readonly').objectStore(STORE_PROJECTS).get(id));
+          if (!rec) return null;
+          const data = normalizeProject(rec.data);
+          const normalized = makeRecord(data, {
+            revision: Number.isInteger(rec.revision) ? rec.revision : (Number(data.revision) || 0),
+            previous: rec.previous && rec.previous.tasks ? normalizeProject(rec.previous) : null,
+            backup: rec.backup,
+            deletedAt: rec.deletedAt || null,
+            deletedAtMs: rec.deletedAtMs,
+          });
+          cacheRecord(normalized);
+          try {
+            const histRec = await idbReq(db.transaction(STORE_HISTORY, 'readonly').objectStore(STORE_HISTORY).get(id));
+            historyCache.set(id, histRec && Array.isArray(histRec.items) ? histRec.items : []);
+          } catch (e) { /* history is optional for opening a project */ }
+          return normalized;
+        } catch (e) { /* fall through to cache */ }
+      }
+    }
+    return recordCache.get(id) || null;
+  }
+
+  function writeLegacyIndex() {
+    const ok1 = store.set(STORAGE.index, JSON.stringify(sortNewest(Array.from(recordCache.values()).filter(r => !r.deletedAt).map(makeIndexEntry), 'updatedAt')));
+    let trash = store.get('jgantt.v1.trash');
+    if (trash !== null || trashCache.length) {
+      store.set('jgantt.v1.trash', JSON.stringify(sortNewest(Array.from(recordCache.values()).filter(r => r.deletedAt).map(makeTrashEntry), 'deletedAt')));
+    }
+    return ok1;
+  }
+
+  async function adoptProject(project, opts) {
+    const o = opts || {};
+    const data = cloneJson(project);
+    if (!data.id) data.id = uid('p');
+    const revision = Number.isInteger(data.revision) ? data.revision : 0;
+    data.revision = revision;
+    const rec = makeRecord(data, {
+      revision,
+      previous: o.previous || null,
+      backup: o.backup || null,
+    });
+    const historyOpts = { force: true, manual: false };
+
+    if (persistence.mode !== 'indexeddb') {
+      const prev = recordCache.get(rec.id);
+      if (prev && !o.overwrite) return { ok: false, conflict: true, reason: 'exists', existing: prev };
+      if (prev && prev.deletedAt && !o.overwrite) return { ok: false, conflict: true, reason: 'trashed', existing: prev };
+      if (prev && o.overwrite) rec.previous = cloneJson(prev.data);
+      const items = historyCache.get(rec.id) || [];
+      const nextHist = appendHistoryEntry(items, rec.data, historyOpts);
+      const storeOk = store.set(STORAGE.project(rec.id), JSON.stringify(rec));
+      if (!storeOk) return { ok: false, error: 'Browser storage is full or unavailable' };
+      cacheRecord(rec);
+      historyCache.set(rec.id, nextHist.items);
+      store.set(STORAGE.history(rec.id), JSON.stringify(nextHist.items));
+      if (!writeLegacyIndex()) {
+        // The project record itself was written and can be recovered; surface the
+        // incomplete index update instead of claiming a clean save.
+        return { ok: false, error: 'Project saved, but the project list could not be updated' };
+      }
+      return { ok: true, revision: rec.revision, previous: rec.previous, backup: rec.backup };
+    }
+
+    const db = await openDb();
+    if (!db) return { ok: false, error: 'IndexedDB is unavailable' };
+    return new Promise(resolve => {
+      let result = null;
+      let settled = false;
+      const finish = val => { if (!settled) { settled = true; resolve(val); } };
+      try {
+        const tx = db.transaction([STORE_PROJECTS, STORE_HISTORY], 'readwrite');
+        const pStore = tx.objectStore(STORE_PROJECTS);
+        const hStore = tx.objectStore(STORE_HISTORY);
+        let finalRecord = null;
+        let finalHistory = null;
+        const getReq = pStore.get(rec.id);
+        getReq.onsuccess = () => {
+          const existing = getReq.result;
+          if (existing && !o.overwrite) {
+            result = { ok: false, conflict: true, reason: existing.deletedAt ? 'trashed' : 'exists', existing };
+            try { tx.abort(); } catch (e) { finish(result); }
+            return;
+          }
+          if (existing && o.overwrite) rec.previous = cloneJson(existing.data || rec.previous);
+          finalRecord = rec;
+          const histReq = hStore.get(rec.id);
+          histReq.onsuccess = () => {
+            const old = histReq.result;
+            const items = old && Array.isArray(old.items) ? old.items : [];
+            const nextHist = appendHistoryEntry(items, finalRecord.data, historyOpts);
+            finalHistory = nextHist.items;
+            pStore.put(finalRecord);
+            hStore.put({ id: rec.id, items: finalHistory });
+          };
+        };
+        tx.oncomplete = () => {
+          cacheRecord(finalRecord);
+          historyCache.set(finalRecord.id, finalHistory || []);
+          finish({ ok: true, revision: finalRecord.revision, previous: finalRecord.previous, backup: finalRecord.backup });
+        };
+        tx.onerror = () => {
+          if (!result) result = { ok: false, error: (tx.error && tx.error.message) || 'Could not save project' };
+          finish(result);
+        };
+        tx.onabort = () => {
+          if (result && result.existing) cacheRecord(result.existing);
+          finish(result || { ok: false, error: 'Save was aborted' });
+        };
+      } catch (err) { finish({ ok: false, error: err.message || 'Could not save project' }); }
+    });
+  }
+
+  async function saveProjectRecord(project, opts) {
+    const o = opts || {};
+    const data = cloneJson(project);
+    const expectedRevision = Number.isInteger(o.expectedRevision) ? o.expectedRevision : (Number(data.revision) || 0);
+    const nextRevision = expectedRevision + 1;
+    data.revision = nextRevision;
+    data.updatedAt = o.updatedAt || new Date().toISOString();
+
+    if (persistence.mode !== 'indexeddb') {
+      const prev = recordCache.get(project.id);
+      if (!prev && expectedRevision > 0) return { ok: false, conflict: true, reason: 'missing' };
+      if (prev && prev.deletedAt) return { ok: false, conflict: true, reason: 'trashed', existing: prev };
+      if (prev && prev.revision !== expectedRevision) return { ok: false, conflict: true, reason: 'changed', existing: prev };
+      const rec = makeRecord(data, {
+        revision: nextRevision,
+        previous: prev ? prev.data : null,
+        backup: prev ? prev.backup : null,
+      });
+      const items = historyCache.get(rec.id) || [];
+      const nextHist = appendHistoryEntry(items, data, { force: !!o.forceHistory, manual: !!o.manual });
+      if (!store.set(STORAGE.project(rec.id), JSON.stringify(rec))) {
+        persistence.mode = 'memory';
+        persistence.error = 'Browser storage is full or unavailable';
+        return { ok: false, error: persistence.error };
+      }
+      cacheRecord(rec);
+      historyCache.set(rec.id, nextHist.items);
+      store.set(STORAGE.history(rec.id), JSON.stringify(nextHist.items));
+      writeLegacyIndex();
+      return { ok: true, revision: nextRevision, previous: rec.previous, backup: rec.backup, historyAdded: nextHist.added };
+    }
+
+    const db = await openDb();
+    if (!db) return { ok: false, error: 'IndexedDB is unavailable' };
+    return new Promise(resolve => {
+      let result = null;
+      let settled = false;
+      const finish = val => { if (!settled) { settled = true; resolve(val); } };
+      try {
+        const tx = db.transaction([STORE_PROJECTS, STORE_HISTORY], 'readwrite');
+        const pStore = tx.objectStore(STORE_PROJECTS);
+        const hStore = tx.objectStore(STORE_HISTORY);
+        let finalRecord = null;
+        let finalHistory = null;
+        const getReq = pStore.get(project.id);
+        getReq.onsuccess = () => {
+          const existing = getReq.result;
+          if (!existing && expectedRevision > 0) {
+            result = { ok: false, conflict: true, reason: 'missing' };
+            try { tx.abort(); } catch (e) { finish(result); }
+            return;
+          }
+          if (existing && existing.deletedAt) {
+            result = { ok: false, conflict: true, reason: 'trashed', existing };
+            try { tx.abort(); } catch (e) { finish(result); }
+            return;
+          }
+          if (existing && (Number(existing.revision) || 0) !== expectedRevision) {
+            result = { ok: false, conflict: true, reason: 'changed', existing };
+            try { tx.abort(); } catch (e) { finish(result); }
+            return;
+          }
+          const rec = makeRecord(data, {
+            revision: nextRevision,
+            previous: existing ? existing.data : null,
+            backup: existing ? existing.backup : null,
+          });
+          finalRecord = rec;
+          const histReq = hStore.get(rec.id);
+          histReq.onsuccess = () => {
+            const old = histReq.result;
+            const items = old && Array.isArray(old.items) ? old.items : [];
+            const nextHist = appendHistoryEntry(items, rec.data, { force: !!o.forceHistory, manual: !!o.manual });
+            finalHistory = nextHist.items;
+            pStore.put(rec);
+            hStore.put({ id: rec.id, items: finalHistory });
+          };
+        };
+        tx.oncomplete = () => {
+          if (!finalRecord) { finish({ ok: false, error: 'Save did not complete' }); return; }
+          cacheRecord(finalRecord);
+          historyCache.set(finalRecord.id, finalHistory || []);
+          finish({ ok: true, revision: finalRecord.revision, previous: finalRecord.previous, backup: finalRecord.backup, historyAdded: true });
+        };
+        tx.onerror = () => {
+          if (!result) result = { ok: false, error: (tx.error && tx.error.message) || 'Could not save project' };
+          finish(result);
+        };
+        tx.onabort = () => {
+          if (result && result.existing) cacheRecord(result.existing);
+          finish(result || { ok: false, error: 'Save was aborted' });
+        };
+      } catch (err) { finish({ ok: false, error: err.message || 'Could not save project' }); }
+    });
+  }
+
+  async function pushHistorySnapshot(proj, opts) {
+    if (!proj || !proj.id) return false;
+    const o = opts || {};
+    if (persistence.mode !== 'indexeddb') {
+      const items = historyCache.get(proj.id) || [];
+      const next = appendHistoryEntry(items, proj, o);
+      if (!next.added) return false;
+      historyCache.set(proj.id, next.items);
+      const ok = store.set(STORAGE.history(proj.id), JSON.stringify(next.items));
+      return ok;
+    }
+    const db = await openDb();
+    if (!db) return false;
+    return new Promise(resolve => {
+      let added = false;
+      try {
+        const tx = db.transaction(STORE_HISTORY, 'readwrite');
+        const storeObj = tx.objectStore(STORE_HISTORY);
+        const getReq = storeObj.get(proj.id);
+        getReq.onsuccess = () => {
+          const old = getReq.result;
+          const items = old && Array.isArray(old.items) ? old.items : [];
+          const next = appendHistoryEntry(items, proj, o);
+          if (!next.added) return;
+          added = true;
+          storeObj.put({ id: proj.id, items: next.items });
+        };
+        tx.oncomplete = () => {
+          if (added) {
+            const items = historyCache.get(proj.id) || [];
+            const next = appendHistoryEntry(items, proj, o);
+            historyCache.set(proj.id, next.items);
+          }
+          resolve(added);
+        };
         tx.onerror = () => resolve(false);
         tx.onabort = () => resolve(false);
       } catch (e) { resolve(false); }
     });
   }
 
-  async function idbGetHandle(key) {
-    const db = await openFileHandleDb();
-    if (!db) return null;
+  async function setDownloadInfo(projectId, info) {
+    if (!projectId) return false;
+    const backup = normalizeBackup(info);
+    if (!backup) return false;
+    if (persistence.mode !== 'indexeddb') {
+      const prev = recordCache.get(projectId);
+      if (!prev) return false;
+      const rec = Object.assign({}, prev, { backup });
+      if (!store.set(STORAGE.project(projectId), JSON.stringify(rec))) return false;
+      cacheRecord(rec);
+      writeLegacyIndex();
+      return true;
+    }
+    const db = await openDb();
+    if (!db) return false;
     return new Promise(resolve => {
+      let updated = null;
       try {
-        const tx = db.transaction(FILE_STORE_NAME, 'readonly');
-        const req = tx.objectStore(FILE_STORE_NAME).get(key);
-        req.onsuccess = () => resolve(req.result && req.result.handle ? req.result.handle : null);
-        req.onerror = () => resolve(null);
-      } catch (e) { resolve(null); }
+        const tx = db.transaction(STORE_PROJECTS, 'readwrite');
+        const storeObj = tx.objectStore(STORE_PROJECTS);
+        const req = storeObj.get(projectId);
+        req.onsuccess = () => {
+          if (!req.result) return;
+          updated = Object.assign({}, req.result, { backup });
+          storeObj.put(updated);
+        };
+        tx.oncomplete = () => {
+          if (updated) cacheRecord(updated);
+          resolve(!!updated);
+        };
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (e) { resolve(false); }
     });
   }
 
-  async function idbDeleteHandle(key) {
-    const db = await openFileHandleDb();
+  async function trashProject(id) {
+    if (!id) return false;
+    const now = new Date();
+    if (persistence.mode !== 'indexeddb') {
+      const prev = recordCache.get(id);
+      if (!prev || prev.deletedAt) return false;
+      const rec = Object.assign({}, prev, { deletedAt: now.toISOString(), deletedAtMs: now.getTime() });
+      if (!store.set(STORAGE.project(id), JSON.stringify(rec))) return false;
+      cacheRecord(rec);
+      writeLegacyIndex();
+      return true;
+    }
+    const db = await openDb();
+    if (!db) return false;
+    return new Promise(resolve => {
+      let updated = null;
+      try {
+        const tx = db.transaction(STORE_PROJECTS, 'readwrite');
+        const storeObj = tx.objectStore(STORE_PROJECTS);
+        const req = storeObj.get(id);
+        req.onsuccess = () => {
+          const prev = req.result;
+          if (!prev || prev.deletedAt) return;
+          updated = Object.assign({}, prev, { deletedAt: now.toISOString(), deletedAtMs: now.getTime() });
+          storeObj.put(updated);
+        };
+        tx.oncomplete = () => {
+          if (updated) cacheRecord(updated);
+          resolve(!!updated);
+        };
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  async function restoreProjectFromTrash(id) {
+    if (!id) return false;
+    if (persistence.mode !== 'indexeddb') {
+      const prev = recordCache.get(id);
+      if (!prev || !prev.deletedAt) return false;
+      const rec = Object.assign({}, prev, { deletedAt: null, deletedAtMs: null });
+      if (!store.set(STORAGE.project(id), JSON.stringify(rec))) return false;
+      cacheRecord(rec);
+      writeLegacyIndex();
+      return true;
+    }
+    const db = await openDb();
+    if (!db) return false;
+    return new Promise(resolve => {
+      let updated = null;
+      try {
+        const tx = db.transaction(STORE_PROJECTS, 'readwrite');
+        const storeObj = tx.objectStore(STORE_PROJECTS);
+        const req = storeObj.get(id);
+        req.onsuccess = () => {
+          const prev = req.result;
+          if (!prev || !prev.deletedAt) return;
+          updated = Object.assign({}, prev, { deletedAt: null, deletedAtMs: null });
+          storeObj.put(updated);
+        };
+        tx.oncomplete = () => {
+          if (updated) cacheRecord(updated);
+          resolve(!!updated);
+        };
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  async function deleteProjectFromStorage(id) {
+    if (!id) return false;
+    if (persistence.mode !== 'indexeddb') {
+      store.del(STORAGE.project(id));
+      store.del(STORAGE.history(id));
+      recordCache.delete(id);
+      historyCache.delete(id);
+      rebuildCaches();
+      writeLegacyIndex();
+      return true;
+    }
+    const db = await openDb();
     if (!db) return false;
     return new Promise(resolve => {
       try {
-        const tx = db.transaction(FILE_STORE_NAME, 'readwrite');
-        tx.objectStore(FILE_STORE_NAME).delete(key);
-        tx.oncomplete = () => resolve(true);
+        const tx = db.transaction([STORE_PROJECTS, STORE_HISTORY], 'readwrite');
+        tx.objectStore(STORE_PROJECTS).delete(id);
+        tx.objectStore(STORE_HISTORY).delete(id);
+        tx.oncomplete = () => {
+          recordCache.delete(id);
+          historyCache.delete(id);
+          rebuildCaches();
+          resolve(true);
+        };
         tx.onerror = () => resolve(false);
         tx.onabort = () => resolve(false);
       } catch (e) { resolve(false); }
     });
   }
 
-  async function saveFileHandle(projectId, handle) {
-    if (!projectId || !handle) return false;
-    memFileHandles.set(projectId, handle);
-    memFileHandles.set(LAST_HANDLE_KEY, handle);
-    const ok = await idbPutHandle(projectId, handle);
-    await idbPutHandle(LAST_HANDLE_KEY, handle);
-    return ok || true;
+  async function purgeExpiredTrash(nowMs) {
+    const db = persistence.mode === 'indexeddb' ? await openDb() : null;
+    return purgeExpiredTrashInternal(db, nowMs);
   }
 
-  async function getFileHandle(projectId) {
-    if (!projectId) return null;
-    if (memFileHandles.has(projectId)) return memFileHandles.get(projectId);
-    const h = await idbGetHandle(projectId);
-    if (h) memFileHandles.set(projectId, h);
-    return h;
+  // ---------- portable save-file format ----------
+
+  function serializeProjectFile(project, opts) {
+    const o = opts || {};
+    const data = cloneJson(project);
+    const previous = (o.previous && o.previous.id === data.id) ? cloneJson(o.previous) : null;
+    return JSON.stringify({
+      format: FILE_FORMAT,
+      formatVersion: FILE_FORMAT_VERSION,
+      documentId: data.id,
+      revision: Number(data.revision) || 0,
+      savedAt: o.savedAt || new Date().toISOString(),
+      checksum: contentHash(data),
+      data,
+      previous: previous ? {
+        revision: Number(previous.revision) || 0,
+        checksum: contentHash(previous),
+        data: previous,
+      } : null,
+    }, null, 2);
   }
 
-  async function getLastFileHandle() {
-    if (memFileHandles.has(LAST_HANDLE_KEY)) return memFileHandles.get(LAST_HANDLE_KEY);
-    const h = await idbGetHandle(LAST_HANDLE_KEY);
-    if (h) memFileHandles.set(LAST_HANDLE_KEY, h);
-    return h;
-  }
-
-  async function deleteFileHandle(projectId) {
-    if (!projectId) return false;
-    memFileHandles.delete(projectId);
-    return idbDeleteHandle(projectId);
-  }
-
-  async function verifyHandlePermission(handle, mode, requestIfPrompt) {
-    if (!handle) return 'denied';
-    const m = mode === 'read' ? 'read' : 'readwrite';
-    try {
-      if (typeof handle.queryPermission === 'function') {
-        const cur = await handle.queryPermission({ mode: m });
-        if (cur === 'granted') return 'granted';
-        if (!requestIfPrompt) return cur || 'prompt';
-        if (typeof handle.requestPermission === 'function') {
-          const req = await handle.requestPermission({ mode: m });
-          return req || 'denied';
-        }
-        return cur || 'denied';
+  function parseProjectFile(text) {
+    let raw;
+    try { raw = JSON.parse(text); }
+    catch (e) { throw new Error('File is not valid JSON'); }
+    if (!raw || typeof raw !== 'object') throw new Error('File is not a J-GANTT project');
+    if (raw.format === FILE_FORMAT) {
+      if (Number(raw.formatVersion) > FILE_FORMAT_VERSION) {
+        throw new Error('This project was saved by a newer J-GANTT version and cannot be opened safely');
       }
-      return 'granted';
-    } catch (e) {
-      return 'denied';
+      if (!raw.data || typeof raw.data !== 'object') throw new Error('Project file has no data');
+      const actual = contentHash(raw.data);
+      if (typeof raw.checksum === 'string' && raw.checksum && actual !== raw.checksum) {
+        throw new Error('Project file checksum does not match — the file may be damaged');
+      }
+      const project = normalizeProject(raw.data);
+      if (raw.documentId && project.id !== raw.documentId) {
+        throw new Error('Project identity does not match the file header');
+      }
+      project.revision = Number.isFinite(Number(raw.revision)) ? Math.max(0, Math.floor(Number(raw.revision))) : project.revision;
+      let previous = null;
+      if (raw.previous && raw.previous.data) {
+        if (typeof raw.previous.checksum === 'string' && raw.previous.checksum &&
+            contentHash(raw.previous.data) !== raw.previous.checksum) {
+          // A damaged recovery copy is not a reason to reject the still-valid
+          // current project, but it must not be offered as a clean restore.
+          previous = null;
+        } else {
+          try { previous = normalizeProject(raw.previous.data); } catch (e) { previous = null; }
+        }
+      }
+      return {
+        project,
+        previous,
+        checksum: actual,
+        legacy: false,
+        revision: project.revision,
+      };
     }
+    const project = normalizeProject(raw);
+    return { project, previous: null, checksum: contentHash(project), legacy: true, revision: project.revision };
   }
 
-  function deleteProjectFromStorage(id, storeArg) {
-    const st = storeArg || defaultStore;
-    const idx = loadIndex(st);
-    st.del(STORAGE.project(id));
-    st.del(STORAGE.history(id));
-    if (st.get(STORAGE.lastProject) === id) st.del(STORAGE.lastProject);
-    st.set(STORAGE.index, JSON.stringify(idx.filter(e => e.id !== id)));
-    deleteFileMeta(id, st);
-    if (!storeArg) deleteFileHandle(id).catch(() => {});
-    return true;
+  function suggestedProjectFilename(project) {
+    const safe = ((project && project.name) || 'project').replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'project';
+    return safe + FILE_EXTENSION;
   }
 
   const api = {
@@ -771,17 +1405,20 @@
     ZOOM_LEVELS, DEFAULT_ZOOM_IDX, SAMPLE_ZOOM_IDX, LEGACY_ZOOM_MAP,
     COLUMN_ORDER, DEFAULT_COLUMNS, COLUMN_LABELS, COLUMN_HEAD, COL_DEFAULT_W, COL_MIN_RESIZE,
     COLOR_PALETTE, COLOR_KEYS,
-    STORAGE, HISTORY_MIN_INTERVAL_MS, HISTORY_MAX_ITEMS,
+    STORAGE, HISTORY_MIN_INTERVAL_MS, HISTORY_MAX_ITEMS, TRASH_RETENTION_MS,
+    FILE_FORMAT, FILE_FORMAT_VERSION, FILE_EXTENSION,
     BUILTIN_TEMPLATES,
     createStore, store: defaultStore,
-    loadIndex, sanitizeCalendar, normalizeProject, defaultProjectUi,
+    loadIndex, loadTrashIndex, loadHistory, getCachedRecord,
+    sanitizeCalendar, normalizeProject, defaultProjectUi,
     makeSampleProject, makeTemplateProject, instantiateUserTemplate,
     loadUserTemplates, saveUserTemplates,
-    loadHistory, pushHistorySnapshot, deleteProjectFromStorage,
-    supportsFileSystemAccess, supportsOpenFilePicker,
-    loadAllFileMeta, getFileMeta, setFileMeta, deleteFileMeta,
-    saveFileHandle, getFileHandle, getLastFileHandle, deleteFileHandle,
-    verifyHandlePermission,
+    initPersistence, getPersistenceInfo, getProjectRecord,
+    adoptProject, saveProjectRecord, pushHistorySnapshot,
+    setDownloadInfo, trashProject, restoreProjectFromTrash,
+    deleteProjectFromStorage, purgeExpiredTrash,
+    contentHash, serializeProjectFile, parseProjectFile, suggestedProjectFilename,
+    appendHistoryEntry,
   };
 
   root.JGStorage = api;

@@ -1,0 +1,11 @@
+# Local-only archive and test tooling
+/v1/
+/tests/
+/.github/
+package.json
+package-lock.json
+node_modules/
+
+.DS_Store
+*.log
+.tmp-*/

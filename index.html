@@ -23,18 +23,12 @@
         <input id="projectName" class="proj-name" maxlength="120" placeholder="Project name" aria-label="Project name" spellcheck="false" autocomplete="off">
       </div>
 
-      <button class="file-chip" id="btnFileStatus" type="button" hidden title="Local file location &amp; save options" aria-label="Local file options">
-        <span class="file-dot" aria-hidden="true"></span>
-        <span class="file-chip-name" id="fileChipName"></span>
-      </button>
-
       <div class="top-actions">
         <button class="icon-btn" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo"><span class="ico" data-icon="undo"></span></button>
         <button class="icon-btn" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo"><span class="ico" data-icon="redo"></span></button>
         <span class="tb-sep"></span>
-        <button class="icon-btn" id="btnSaveJson" title="Save project locally (Ctrl+S)" aria-label="Save project locally"><span class="ico" data-icon="save"></span></button>
-        <button class="icon-btn" id="btnSaveAs" title="Save project as… (Ctrl+Shift+S)" aria-label="Save project as"><span class="ico" data-icon="download"></span></button>
-        <button class="icon-btn" id="btnLoadJson" title="Open local project file (Ctrl+O)" aria-label="Open local project file"><span class="ico" data-icon="upload"></span></button>
+        <button class="icon-btn" id="btnSaveJson" title="Save project as a JSON file (Ctrl+S)" aria-label="Save project as a JSON file"><span class="ico" data-icon="save"></span></button>
+        <button class="icon-btn" id="btnLoadJson" title="Open a J-GANTT project file (Ctrl+O)" aria-label="Open project file"><span class="ico" data-icon="openFolder"></span></button>
         <button class="icon-btn" id="btnExport" title="Export Gantt as JPG, PDF or SVG" aria-label="Export Gantt"><span class="ico" data-icon="image"></span></button>
         <button class="icon-btn" id="btnData" title="CSV / TSV import-export and copy-paste" aria-label="CSV / TSV data"><span class="ico" data-icon="table"></span></button>
         <button class="icon-btn" id="btnSettings" title="Project settings — calendar, baseline, localization, history, templates" aria-label="Project settings"><span class="ico" data-icon="settings"></span></button>
@@ -47,6 +41,8 @@
         <button class="icon-btn" id="btnHelp" title="Help & shortcuts (?)" aria-label="Help and shortcuts"><span class="ico" data-icon="help"></span></button>
       </div>
     </header>
+
+    <div id="storageNotice" class="storage-notice" role="status" hidden></div>
 
     <!-- ================= TOOLBAR ================= -->
     <div class="toolbar">
@@ -179,19 +175,23 @@
               <span class="ico" data-icon="layout"></span><span>Try Sample Project</span>
             </button>
           </div>
-          <button class="btn ghost lg" id="welcomeImportBtn" title="Open a local .jgantt.json file and remember its location">
-            <span class="ico" data-icon="upload"></span><span>Open Local Project File…</span>
+          <button class="btn ghost lg" id="welcomeImportBtn" title="Open a local .jgantt.json project file">
+            <span class="ico" data-icon="openFolder"></span><span>Open Project File…</span>
           </button>
         </section>
 
         <section class="welcome-section">
           <h2>Reopen a project</h2>
           <div id="recentList" class="recent-list"></div>
+          <div id="trashBox" class="trash-box" hidden>
+            <h3>Trash</h3>
+            <div id="trashList" class="trash-list"></div>
+          </div>
         </section>
       </div>
 
       <div class="welcome-foot">
-        Projects auto-save in this browser and can be saved locally on your computer with their file location remembered across sessions. Inside the planner, right-click tasks and the column header row for menus.
+        Projects autosave in this browser, but browser data can be cleared. Use the Save button to download a local JSON backup; projects in Trash are kept for 30 days. Inside the planner, right-click tasks and the column header row for menus.
       </div>
     </div>
   </div>
